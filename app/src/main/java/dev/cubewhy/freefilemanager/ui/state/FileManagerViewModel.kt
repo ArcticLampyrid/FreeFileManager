@@ -435,6 +435,21 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun openServerFromNotification() {
+        textEditorSession.hideTemporarily()
+        _uiState.update {
+            it.copy(
+                showServer = true,
+                showSettings = false,
+                showSearch = false,
+                activeViewer = null,
+                showQuickSheet = false,
+                contextSheet = null,
+                dialog = FileDialogState.None
+            )
+        }
+    }
+
     fun setBackButtonBehavior(behavior: BackButtonBehavior) {
         settingsPrefs.edit { putString(KEY_BACK_BUTTON_BEHAVIOR, behavior.name) }
         _uiState.update { it.copy(backButtonBehavior = behavior) }

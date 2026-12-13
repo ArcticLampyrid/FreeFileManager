@@ -42,6 +42,7 @@ import dev.cubewhy.freefilemanager.ui.screen.FreeFileManagerScreen
 import dev.cubewhy.freefilemanager.ui.state.FileManagerViewModel
 import dev.cubewhy.freefilemanager.ui.theme.FreeFileManagerTheme
 import androidx.core.net.toUri
+import dev.cubewhy.freefilemanager.server.FileServerService
 import dev.cubewhy.freefilemanager.viewer.VideoPipController
 
 class MainActivity : ComponentActivity() {
@@ -71,9 +72,19 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (!dispatchShareIntentIfPresent(intent)) {
+        if (!dispatchShareIntentIfPresent(intent) && !dispatchServerIntentIfPresent(intent)) {
             fileManagerViewModel.handleExternalIntent(intent)
         }
+    }
+
+    private fun dispatchServerIntentIfPresent(intent: Intent?): Boolean {
+        if (intent == null) return false
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return false
+        if (intent.action != FileServerService.ACTION_OPEN_SERVER) return false
+
+        intent.action = null
+        fileManagerViewModel.openServerFromNotification()
+        return true
     }
 
     private fun dispatchShareIntentIfPresent(intent: Intent?): Boolean {

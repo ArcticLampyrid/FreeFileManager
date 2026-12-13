@@ -72,6 +72,7 @@ class FileServerService : Service() {
             this,
             0,
             Intent(this, MainActivity::class.java).apply {
+                action = ACTION_OPEN_SERVER
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -125,5 +126,6 @@ class FileServerService : Service() {
         private const val CHANNEL_ID = "file_server_channel"
         private const val NOTIFICATION_ID = 2002
         private const val ACTION_STOP_ALL = "dev.cubewhy.freefilemanager.ACTION_STOP_FILE_SERVER"
+        const val ACTION_OPEN_SERVER = "dev.cubewhy.freefilemanager.ACTION_OPEN_FILE_SERVER"
     }
 }
