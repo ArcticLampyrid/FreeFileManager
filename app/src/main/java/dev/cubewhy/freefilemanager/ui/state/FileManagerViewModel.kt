@@ -2,6 +2,8 @@ package dev.cubewhy.freefilemanager.ui.state
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
+import android.os.Build
 import android.os.Environment
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
@@ -29,6 +31,7 @@ import dev.cubewhy.freefilemanager.search.SearchProgressState
 import dev.cubewhy.freefilemanager.search.SearchRequest
 import dev.cubewhy.freefilemanager.search.VfsSearchEngine
 import dev.cubewhy.freefilemanager.server.FileServerManager
+import dev.cubewhy.freefilemanager.server.FileServerService
 import dev.cubewhy.freefilemanager.task.ActiveTaskState
 import dev.cubewhy.freefilemanager.task.FileTaskManager
 import dev.cubewhy.freefilemanager.ui.components.QuickSheetTab
@@ -669,10 +672,63 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         )
     }
 
-    fun handleExternalIntent(intent: android.content.Intent?) {
+    fun handleIntent(intent: Intent?) {
         if (intent == null) return
-        if (intent.action != android.content.Intent.ACTION_VIEW) return
-        if ((intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+
+        when (intent.action) {
+            FileServerService.ACTION_OPEN_SERVER -> {
+                intent.action = null
+                openServerFromNotification()
+            }
+
+            Intent.ACTION_SEND,
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val sharedUri = extractSharedUri(intent)
+                intent.action = null
+                intent.removeExtra(Intent.EXTRA_STREAM)
+                intent.clipData = null
+                if (sharedUri != null) {
+                    locateSharedUri(sharedUri)
+                }
+            }
+
+            Intent.ACTION_VIEW -> {
+                handleViewIntent(intent)
+            }
+        }
+    }
+
+    private fun extractSharedUri(intent: Intent): android.net.Uri? {
+        return when (intent.action) {
+            Intent.ACTION_SEND -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                } ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            }
+
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                list?.firstOrNull()
+                    ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            }
+
+            else -> null
+        }
+    }
+
+    fun handleViewIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action != Intent.ACTION_VIEW) return
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
         val dataUri = intent.data ?: return
         val componentClass = intent.component?.className.orEmpty()
 
@@ -1519,7 +1575,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun openDetectedExternalStorage(storage: DetectedExternalStorage): android.content.Intent? {
+    fun openDetectedExternalStorage(storage: DetectedExternalStorage): Intent? {
         if (storage.canAccessDirectly) {
             navigate(_uiState.value.activePane, storage.vfsUri)
             return null

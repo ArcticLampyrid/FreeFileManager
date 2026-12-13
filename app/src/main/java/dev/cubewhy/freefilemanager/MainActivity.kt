@@ -51,7 +51,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        dispatchShareIntentIfPresent(intent)
 
         setContent {
             FreeFileManagerTheme {
@@ -65,65 +64,14 @@ class MainActivity : ComponentActivity() {
         }
 
         if (savedInstanceState == null) {
-            fileManagerViewModel.handleExternalIntent(intent)
+            fileManagerViewModel.handleIntent(intent)
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (!dispatchShareIntentIfPresent(intent) && !dispatchServerIntentIfPresent(intent)) {
-            fileManagerViewModel.handleExternalIntent(intent)
-        }
-    }
-
-    private fun dispatchServerIntentIfPresent(intent: Intent?): Boolean {
-        if (intent == null) return false
-        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return false
-        if (intent.action != FileServerService.ACTION_OPEN_SERVER) return false
-
-        intent.action = null
-        fileManagerViewModel.openServerFromNotification()
-        return true
-    }
-
-    private fun dispatchShareIntentIfPresent(intent: Intent?): Boolean {
-        if (intent == null) return false
-        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return false
-        if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) {
-            return false
-        }
-
-        val sharedUri: Uri? = when (intent.action) {
-            Intent.ACTION_SEND -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
-                } ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
-            }
-            Intent.ACTION_SEND_MULTIPLE -> {
-                val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
-                }
-                list?.firstOrNull()
-                    ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
-            }
-            else -> null
-        }
-
-        intent.action = null
-        intent.removeExtra(Intent.EXTRA_STREAM)
-        intent.clipData = null
-
-        if (sharedUri != null) {
-            fileManagerViewModel.locateSharedUri(sharedUri)
-        }
-        return true
+        fileManagerViewModel.handleIntent(intent)
     }
 
     override fun onUserLeaveHint() {
