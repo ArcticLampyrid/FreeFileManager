@@ -200,51 +200,7 @@ internal fun FileManagerTopBar(
                             }
                     ) {
                         val currentPath = activePaneState.uri.displayPath()
-                        val pathDiffHolder = remember { PathDiffHolder(currentPath) }
-                        val pathDiff = pathDiffHolder.update(currentPath)
-
-                        LaunchedEffect(currentPath) {
-                            withFrameNanos { }
-                            pathScrollState.animateScrollTo(pathScrollState.maxValue)
-                        }
-
-                        Row(
-                            modifier = Modifier.horizontalScroll(pathScrollState),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (pathDiff.commonPrefix.isNotEmpty()) {
-                                Text(
-                                    text = pathDiff.commonPrefix,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                            AnimatedContent(
-                                targetState = pathDiff,
-                                contentKey = { it.fullPath },
-                                transitionSpec = {
-                                    (fadeIn(animationSpec = tween(durationMillis = 180)) togetherWith
-                                            fadeOut(animationSpec = tween(durationMillis = 140)))
-                                        .using(null)
-                                },
-                                label = "cwd_diff_fade"
-                            ) { slotState ->
-                                val segmentText = if (slotState.fullPath == pathDiff.fullPath) {
-                                    pathDiff.newSuffix
-                                } else {
-                                    pathDiff.oldSuffix
-                                }
-                                Text(
-                                    text = segmentText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
+                        AnimatedPathText(currentPath)
 
                         val statsText = activePaneState.diskUsage?.let { disk ->
                             stringResource(
@@ -554,6 +510,59 @@ private fun BackgroundTaskBanner(
                         .height(2.dp)
                 )
             }
+        }
+    }
+}
+
+@Composable
+internal fun AnimatedPathText(
+    path: String,
+    scrollState: ScrollState = rememberScrollState(),
+    modifier: Modifier = Modifier
+) {
+    val pathDiffHolder = remember { PathDiffHolder(path) }
+    val pathDiff = pathDiffHolder.update(path)
+
+    LaunchedEffect(path) {
+        withFrameNanos { }
+        scrollState.animateScrollTo(scrollState.maxValue)
+    }
+
+    Row(
+        modifier = modifier.horizontalScroll(scrollState),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (pathDiff.commonPrefix.isNotEmpty()) {
+            Text(
+                text = pathDiff.commonPrefix,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        AnimatedContent(
+            targetState = pathDiff,
+            contentKey = { it.fullPath },
+            transitionSpec = {
+                (fadeIn(animationSpec = tween(durationMillis = 180)) togetherWith
+                        fadeOut(animationSpec = tween(durationMillis = 140)))
+                    .using(null)
+            },
+            label = "cwd_diff_fade"
+        ) { slotState ->
+            val segmentText = if (slotState.fullPath == pathDiff.fullPath) {
+                pathDiff.newSuffix
+            } else {
+                pathDiff.oldSuffix
+            }
+            Text(
+                text = segmentText,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }

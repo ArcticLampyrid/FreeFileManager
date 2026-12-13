@@ -6,6 +6,7 @@ import android.os.Environment
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.cubewhy.freefilemanager.FreeFileManagerApp
 import dev.cubewhy.freefilemanager.R
 import dev.cubewhy.freefilemanager.archive.ArchiveBackend
 import dev.cubewhy.freefilemanager.archive.ArchivePasswordCancelledException
@@ -21,6 +22,7 @@ import dev.cubewhy.freefilemanager.editor.EditorSessionStore
 import dev.cubewhy.freefilemanager.editor.TextEditorOpener
 import dev.cubewhy.freefilemanager.editor.TextEditorSession
 import dev.cubewhy.freefilemanager.hex.HexViewerOpener
+import dev.cubewhy.freefilemanager.picker.VfsContentProvider
 import dev.cubewhy.freefilemanager.search.SearchHistoryStore
 import dev.cubewhy.freefilemanager.search.SearchHit
 import dev.cubewhy.freefilemanager.search.SearchProgressState
@@ -259,10 +261,15 @@ data class FileManagerUiState(
 }
 
 class FileManagerViewModel(application: Application) : AndroidViewModel(application) {
-    val backendManager = BackendManager(application)
-    val vfsManager = VfsManager()
+    private val container = FreeFileManagerApp.container(application)
+    val backendManager = container.backendManager
+    val vfsManager = container.vfsManager
+    val archiveRegistry = container.archiveRegistry
+    val remoteProtocolRegistry = container.remoteProtocolRegistry
+    private val remoteStorageStore = container.remoteStorageStore
+    private val remoteVfsProvider = container.remoteVfsProvider
+    private val mountedStorageStore = container.mountedStorageStore
     val fileOpenerRegistry = FileOpenerRegistry()
-    val archiveRegistry = ArchiveRegistry.createDefault(application.cacheDir)
     val textEditorSession = TextEditorSession(
         vfsManager = vfsManager,
         scope = viewModelScope,
@@ -271,14 +278,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         store = EditorSessionStore(application)
     )
     private val externalStorageMonitor = ExternalStorageMonitor(application)
-
-    val remoteProtocolRegistry = RemoteProtocolRegistry.createDefault()
-    private val remoteStorageStore = RemoteStorageStore(application, remoteProtocolRegistry)
-    private val remoteVfsProvider = RemoteVfsProvider(
-        store = remoteStorageStore,
-        registry = remoteProtocolRegistry,
-        cacheDir = application.cacheDir
-    )
 
     val thumbnailLoader = ThumbnailLoader(
         context = application,
@@ -305,8 +304,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     private val refreshJobs = mutableMapOf<PaneSide, kotlinx.coroutines.Job>()
     private val refreshTokens = mutableMapOf(PaneSide.LEFT to 0L, PaneSide.RIGHT to 0L)
-
-    private val mountedStorageStore = MountedStorageStore(application)
 
     init {
         val autoBackupOnSave = settingsPrefs.getBoolean(KEY_AUTO_BACKUP_ON_SAVE, false)
@@ -2836,13 +2833,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     override fun onCleared() {
         thumbnailLoader.clear()
-        remoteVfsProvider.closeAll()
         externalStorageMonitor.stopObserving()
         stopSearch()
         textEditorSession.persistNow()
         SshAuthInteractionManager.cancelCurrent()
         ArchivePasswordManager.clearSession()
-        backendManager.close()
         val cacheDir = getApplication<Application>().cacheDir
         Thread {
             SharedUriPathResolver.cleanupTempDir(cacheDir)

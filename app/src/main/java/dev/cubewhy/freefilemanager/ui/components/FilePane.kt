@@ -96,6 +96,10 @@ fun FilePane(
     thumbnailLoader: ThumbnailLoader,
     isActive: Boolean,
     isMultiSelectMode: Boolean,
+    enableContextMenu: Boolean = true,
+    enableSwipeSelect: Boolean = true,
+    isItemEnabled: (VfsNode) -> Boolean = { true },
+    isItemSwipeSelectable: (VfsNode) -> Boolean = { true },
     onActivate: () -> Unit,
     onRefresh: () -> Unit,
     onItemClick: (VfsNode) -> Unit,
@@ -185,7 +189,7 @@ fun FilePane(
         listState = listState,
         items = state.entries,
         keySelector = { it.uri },
-        isSelectable = { !it.isParentEntry },
+        isSelectable = { !it.isParentEntry && isItemSwipeSelectable(it) },
         enabled = isMultiSelectMode && isActive && !state.isNavigating,
         isMultiSelectMode = isMultiSelectMode && isActive,
         selectedKeys = state.selectedUris,
@@ -325,6 +329,11 @@ fun FilePane(
                                 0f
                             }
 
+                            val itemEnabled = node.isDirectory || node.isParentEntry || isItemEnabled(node)
+                            val canSwipeSelect = enableSwipeSelect &&
+                                    !node.isParentEntry &&
+                                    itemEnabled &&
+                                    isItemSwipeSelectable(node)
                             FileRowItem(
                                 modifier = Modifier
                                     .animateItem(
@@ -383,12 +392,14 @@ fun FilePane(
                                 openerRegistry = openerRegistry,
                                 isSelected = node.uri in state.selectedUris,
                                 showSelectionControl = isMultiSelectMode && isActive && !node.isParentEntry,
-                                allowContextMenu = !(isMultiSelectMode && isActive) && !state.isNavigating,
                                 thumbnailLoader = thumbnailLoader,
                                 highlightAlpha = itemHighlightAlpha,
-                                onClick = { if (!state.isNavigating) onItemClick(node) },
+                                enabled = itemEnabled,
+                                allowContextMenu = enableContextMenu && !(isMultiSelectMode && isActive) && !state.isNavigating,
+                                allowSwipeSelect = canSwipeSelect,
+                                onClick = { if (!state.isNavigating && itemEnabled) onItemClick(node) },
                                 onContextMenu = { if (!state.isNavigating) onItemContextMenu(node) },
-                                onSwipeSelect = { if (!state.isNavigating) onSwipeSelect(node) }
+                                onSwipeSelect = { if (!state.isNavigating && canSwipeSelect) onSwipeSelect(node) }
                             )
                         }
                     }
@@ -452,6 +463,7 @@ fun FilePane(
 
 @Composable
 private fun FileRowItem(
+    modifier: Modifier = Modifier,
     node: VfsNode,
     openerRegistry: FileOpenerRegistry,
     isSelected: Boolean,
@@ -462,7 +474,8 @@ private fun FileRowItem(
     onClick: () -> Unit,
     onContextMenu: () -> Unit,
     onSwipeSelect: () -> Unit,
-    modifier: Modifier = Modifier
+    enabled: Boolean = true,
+    allowSwipeSelect: Boolean = true,
 ) {
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
@@ -489,7 +502,7 @@ private fun FileRowItem(
             .fillMaxWidth()
             .clipToBounds()
             .pointerInput(node.uri, node.isParentEntry) {
-                if (node.isParentEntry) return@pointerInput
+                if (node.isParentEntry || !allowSwipeSelect) return@pointerInput
                 val touchSlop = viewConfiguration.touchSlop
                 awaitEachGesture {
                     val down = awaitFirstDown(
@@ -583,7 +596,7 @@ private fun FileRowItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .graphicsLayer { translationX = swipeOffsetX.value }
+                .graphicsLayer { translationX = swipeOffsetX.value; alpha = if (enabled) 1f else 0.38f }
                 .background(rowBackground)
                 .pointerInput(node.uri, node.isParentEntry, allowContextMenu) {
                     awaitPointerEventScope {
@@ -601,6 +614,7 @@ private fun FileRowItem(
                     }
                 }
                 .combinedClickable(
+                    enabled = enabled,
                     onClick = onClick,
                     onLongClick = if (allowContextMenu && !node.isParentEntry) {
                         { onContextMenu() }
