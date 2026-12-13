@@ -223,6 +223,12 @@ fun OpenWithDialog(
         title = { Text("${stringResource(R.string.dialog_open_with_title)}: ${node.name}") },
         text = {
             Column {
+                OpenWithRow(
+                    icon = Icons.AutoMirrored.Filled.OpenInNew,
+                    label = stringResource(R.string.action_open_system),
+                    onClick = onOpenWithSystem
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
                 openers.forEach { opener ->
                     OpenWithRow(
                         icon = opener.icon,
@@ -230,12 +236,6 @@ fun OpenWithDialog(
                         onClick = { onSelectOpener(opener) }
                     )
                 }
-                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                OpenWithRow(
-                    icon = Icons.AutoMirrored.Filled.OpenInNew,
-                    label = stringResource(R.string.action_open_system),
-                    onClick = onOpenWithSystem
-                )
             }
         },
         confirmButton = {},
