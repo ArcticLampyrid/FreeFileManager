@@ -1,6 +1,7 @@
 package dev.cubewhy.freefilemanager.picker
 
 import android.app.Application
+import android.content.Context
 import android.os.Environment
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudQueue
@@ -22,6 +23,8 @@ import dev.cubewhy.freefilemanager.search.SearchProgressState
 import dev.cubewhy.freefilemanager.search.SearchRequest
 import dev.cubewhy.freefilemanager.search.VfsSearchEngine
 import dev.cubewhy.freefilemanager.ui.components.DirectoryPickerRoot
+import dev.cubewhy.freefilemanager.ui.state.BackButtonBehavior
+import dev.cubewhy.freefilemanager.ui.state.FileManagerViewModel
 import dev.cubewhy.freefilemanager.ui.state.HighlightRequest
 import dev.cubewhy.freefilemanager.ui.state.PaneState
 import dev.cubewhy.freefilemanager.ui.state.ScrollPosition
@@ -80,6 +83,19 @@ data class VfsPickerUiState(
 }
 
 class VfsPickerViewModel(application: Application) : AndroidViewModel(application) {
+    private val settingsPrefs =
+        application.getSharedPreferences("ffm_settings", Context.MODE_PRIVATE)
+
+    private val backButtonBehavior: BackButtonBehavior
+        get() {
+            val raw = settingsPrefs.getString(
+                FileManagerViewModel.KEY_BACK_BUTTON_BEHAVIOR,
+                BackButtonBehavior.HISTORY_STACK.name
+            )
+            return runCatching { BackButtonBehavior.valueOf(raw ?: "") }
+                .getOrDefault(BackButtonBehavior.HISTORY_STACK)
+        }
+
     private val container = FreeFileManagerApp.container(application)
     val vfsManager = container.vfsManager
     val archiveRegistry = container.archiveRegistry
@@ -262,32 +278,88 @@ class VfsPickerViewModel(application: Application) : AndroidViewModel(applicatio
         return pane.canGoBack || vfsManager.parentOf(pane.uri) != null
     }
 
+
     fun navigateBack() {
         val pane = _uiState.value.pane
-        val prev = pane.backStack.lastOrNull()
-        if (prev != null) {
-            val targetScroll = scrollPositions[prev] ?: ScrollPosition()
-            _uiState.update { state ->
-                state.copy(
-                    isMultiSelectMode = false,
-                    isFilterVisible = false,
-                    filterQuery = "",
-                    pane = state.pane.copy(
-                        uri = prev,
-                        backStack = state.pane.backStack.dropLast(1),
-                        isLoading = true,
-                        isNavigating = true,
-                        selectedUris = emptySet(),
-                        highlightRequest = null,
-                        initialScroll = targetScroll,
-                        error = null
-                    )
+        val prev = pane.backStack.lastOrNull() ?: return
+        val targetScroll = scrollPositions[prev] ?: ScrollPosition()
+        _uiState.update { state ->
+            state.copy(
+                isMultiSelectMode = false,
+                isFilterVisible = false,
+                filterQuery = "",
+                pane = state.pane.copy(
+                    uri = prev,
+                    backStack = state.pane.backStack.dropLast(1),
+                    forwardStack = (state.pane.forwardStack + state.pane.uri).takeLast(50),
+                    isLoading = true,
+                    isNavigating = true,
+                    selectedUris = emptySet(),
+                    highlightRequest = null,
+                    initialScroll = targetScroll,
+                    error = null
                 )
-            }
-            refresh(showSpinner = false, isNavigation = true)
-        } else {
-            vfsManager.parentOf(pane.uri)?.let { navigate(it, recordHistory = false, restoreScroll = true) }
+            )
         }
+        refresh(showSpinner = false, isNavigation = true)
+    }
+
+
+    fun canNavigateUp(): Boolean {
+        return vfsManager.parentOf(_uiState.value.pane.uri) != null
+    }
+
+    fun canHandleSystemBack(): Boolean {
+        return when (backButtonBehavior) {
+            BackButtonBehavior.HISTORY_STACK -> _uiState.value.pane.canGoBack
+            BackButtonBehavior.PARENT_DIRECTORY -> canNavigateUp()
+        }
+    }
+
+    fun handleSystemBack() {
+        when (backButtonBehavior) {
+            BackButtonBehavior.HISTORY_STACK -> navigateBack()
+            BackButtonBehavior.PARENT_DIRECTORY -> {
+                val pane = _uiState.value.pane
+                val parent = vfsManager.parentOf(pane.uri) ?: return
+                if (pane.backStack.lastOrNull() == parent) {
+                    navigateBack()
+                } else {
+                    navigate(parent, recordHistory = true, restoreScroll = true)
+                }
+            }
+        }
+    }
+
+
+    fun navigateForward() {
+        val pane = _uiState.value.pane
+        val next = pane.forwardStack.lastOrNull() ?: return
+        val targetScroll = scrollPositions[next] ?: ScrollPosition()
+        _uiState.update { state ->
+            state.copy(
+                isMultiSelectMode = false,
+                isFilterVisible = false,
+                filterQuery = "",
+                pane = state.pane.copy(
+                    uri = next,
+                    backStack = (state.pane.backStack + state.pane.uri).takeLast(50),
+                    forwardStack = state.pane.forwardStack.dropLast(1),
+                    isLoading = true,
+                    isNavigating = true,
+                    selectedUris = emptySet(),
+                    highlightRequest = null,
+                    initialScroll = targetScroll,
+                    error = null
+                )
+            )
+        }
+        refresh(showSpinner = false, isNavigation = true)
+    }
+
+    fun navigateUp() {
+        val parent = vfsManager.parentOf(_uiState.value.pane.uri) ?: return
+        navigate(parent, recordHistory = true, restoreScroll = true)
     }
 
     fun refresh(

@@ -2857,6 +2857,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         private const val KEY_IGNORED_UPDATE_TAG = "ignored_update_tag"
         private const val KEY_AUTO_BACKUP_ON_SAVE = "auto_backup_on_save"
         private const val KEY_AUTO_BACKUP_ON_REMOTE = "auto_backup_on_remote"
-        private const val KEY_BACK_BUTTON_BEHAVIOR = "back_button_behavior"
+        const val KEY_BACK_BUTTON_BEHAVIOR = "back_button_behavior"
     }
 }

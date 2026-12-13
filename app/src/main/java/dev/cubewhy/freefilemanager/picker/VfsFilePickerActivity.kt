@@ -28,14 +28,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FilterList
@@ -179,12 +182,12 @@ private fun VfsFilePickerScreen(
 
     BackHandler(
         enabled = !uiState.showSearch &&
-                (uiState.isFilterVisible || hasSelection || viewModel.canNavigateBack())
+                (uiState.isFilterVisible || hasSelection || viewModel.canHandleSystemBack())
     ) {
         when {
             uiState.isFilterVisible -> viewModel.toggleFilter()
             hasSelection -> viewModel.clearSelection()
-            else -> viewModel.navigateBack()
+            else -> viewModel.handleSystemBack()
         }
     }
 
@@ -436,6 +439,50 @@ private fun VfsFilePickerScreen(
                                     .fillMaxWidth()
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
                                     .focusRequester(filterFocusRequester)
+                            )
+                        }
+                    }
+                }
+            },
+            bottomBar = {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shadowElevation = 2.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = { viewModel.navigateBack() },
+                            enabled = !hasSelection && uiState.pane.canGoBack
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back)
+                            )
+                        }
+                        IconButton(
+                            onClick = { viewModel.navigateForward() },
+                            enabled = !hasSelection && uiState.pane.canGoForward
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = stringResource(R.string.action_forward)
+                            )
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        IconButton(
+                            onClick = { viewModel.navigateUp() },
+                            enabled = !hasSelection && viewModel.canNavigateUp()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ArrowUpward,
+                                contentDescription = stringResource(R.string.action_up)
                             )
                         }
                     }
