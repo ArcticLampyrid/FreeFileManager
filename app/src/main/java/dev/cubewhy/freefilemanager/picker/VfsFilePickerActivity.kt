@@ -180,13 +180,16 @@ private fun VfsFilePickerScreen(
         }
     }
 
+    val isPaneBusy = uiState.pane.isLoading || uiState.pane.isNavigating
+
     BackHandler(
         enabled = !uiState.showSearch &&
-                (uiState.isFilterVisible || hasSelection || viewModel.canHandleSystemBack())
+                (uiState.isFilterVisible || hasSelection || isPaneBusy || viewModel.canHandleSystemBack())
     ) {
         when {
             uiState.isFilterVisible -> viewModel.toggleFilter()
             hasSelection -> viewModel.clearSelection()
+            isPaneBusy -> viewModel.cancelLoading()
             else -> viewModel.handleSystemBack()
         }
     }

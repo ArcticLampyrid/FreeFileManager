@@ -616,6 +616,35 @@ class VfsPickerViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(searchHistory = emptyList()) }
     }
 
+    fun cancelLoading() {
+        val pane = _uiState.value.pane
+        if (!pane.isLoading && !pane.isNavigating && !pane.isRefreshing) return
+
+        refreshJob?.cancel()
+        refreshJob = null
+        refreshToken++
+
+        _uiState.update { state ->
+            val current = state.pane
+            val shouldRevertUri = current.isNavigating && current.uri != current.entriesUri
+            val nextBackStack =
+                if (shouldRevertUri && current.backStack.lastOrNull() == current.entriesUri) {
+                    current.backStack.dropLast(1)
+                } else {
+                    current.backStack
+                }
+            state.copy(
+                pane = current.copy(
+                    uri = if (shouldRevertUri) current.entriesUri else current.uri,
+                    backStack = nextBackStack,
+                    isLoading = false,
+                    isNavigating = false,
+                    isRefreshing = false
+                )
+            )
+        }
+    }
+
     fun locateSearchHit(hit: SearchHit) {
         stopSearch()
         val targetDir = vfsManager.parentOf(hit.node.uri) ?: hit.node.uri
