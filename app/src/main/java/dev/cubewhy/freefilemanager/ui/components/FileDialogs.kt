@@ -1,6 +1,13 @@
 package dev.cubewhy.freefilemanager.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,8 +21,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -45,6 +54,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
@@ -63,6 +73,7 @@ import dev.cubewhy.freefilemanager.vfs.CreatePathCheck
 import dev.cubewhy.freefilemanager.vfs.VfsNode
 import dev.cubewhy.freefilemanager.viewer.FileOpener
 import dev.cubewhy.freefilemanager.viewer.FileOpenerRegistry
+import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
 fun ConfirmDeleteDialog(
@@ -271,7 +282,6 @@ private fun OpenWithRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CompressDialog(
     defaultName: String,
@@ -295,8 +305,6 @@ fun CompressDialog(
                 ?: CompressionAlgorithm.STORE
         )
     }
-    var formatExpanded by remember { mutableStateOf(false) }
-    var algorithmExpanded by remember { mutableStateOf(false) }
     var advancedExpanded by remember { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
     var splitSizeMb by remember { mutableStateOf("") }
@@ -304,12 +312,21 @@ fun CompressDialog(
     val caps = selectedBackend.capabilities.compression ?: return
     val hasAdvancedOptions =
         caps.supportsPassword || caps.supportsSplit || caps.supportedAlgorithms.size > 1
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (advancedExpanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+        label = "advanced_arrow_rotation"
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.dialog_compress_title)) },
         text = {
-            Column {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -318,40 +335,17 @@ fun CompressDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(12.dp))
-                ExposedDropdownMenuBox(
-                    expanded = formatExpanded,
-                    onExpandedChange = { formatExpanded = !formatExpanded }
-                ) {
-                    OutlinedTextField(
-                        value = selectedBackend.displayName,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text(stringResource(R.string.dialog_archive_format)) },
-                        trailingIcon = {
-                            ExposedDropdownMenuDefaults.TrailingIcon(expanded = formatExpanded)
-                        },
-                        modifier = Modifier
-                            .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
-                            .fillMaxWidth()
-                    )
-                    ExposedDropdownMenu(
-                        expanded = formatExpanded,
-                        onDismissRequest = { formatExpanded = false }
-                    ) {
-                        backends.forEach { backend ->
-                            DropdownMenuItem(
-                                text = { Text(backend.displayName) },
-                                onClick = {
-                                    selectedBackend = backend
-                                    selectedAlgorithm =
-                                        backend.capabilities.compression?.defaultAlgorithm
-                                            ?: CompressionAlgorithm.STORE
-                                    formatExpanded = false
-                                }
-                            )
-                        }
+
+                ArchiveFormatDropdown(
+                    selectedBackend = selectedBackend,
+                    backends = backends,
+                    onSelectBackend = { backend ->
+                        selectedBackend = backend
+                        selectedAlgorithm =
+                            backend.capabilities.compression?.defaultAlgorithm
+                                ?: CompressionAlgorithm.STORE
                     }
-                }
+                )
 
                 if (hasAdvancedOptions) {
                     Spacer(modifier = Modifier.height(12.dp))
@@ -369,75 +363,37 @@ fun CompressDialog(
                             modifier = Modifier.weight(1f)
                         )
                         Icon(
-                            imageVector = if (advancedExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            imageVector = Icons.Default.ExpandMore,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.rotate(arrowRotation)
                         )
                     }
 
-                    AnimatedVisibility(visible = advancedExpanded) {
-                        Column(modifier = Modifier.padding(top = 6.dp)) {
-                            if (caps.supportedAlgorithms.size > 1) {
-                                ExposedDropdownMenuBox(
-                                    expanded = algorithmExpanded,
-                                    onExpandedChange = { algorithmExpanded = !algorithmExpanded }
-                                ) {
-                                    OutlinedTextField(
-                                        value = selectedAlgorithm.label,
-                                        onValueChange = {},
-                                        readOnly = true,
-                                        label = { Text(stringResource(R.string.compress_algorithm)) },
-                                        trailingIcon = {
-                                            ExposedDropdownMenuDefaults.TrailingIcon(expanded = algorithmExpanded)
-                                        },
-                                        modifier = Modifier
-                                            .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
-                                            .fillMaxWidth()
-                                    )
-                                    ExposedDropdownMenu(
-                                        expanded = algorithmExpanded,
-                                        onDismissRequest = { algorithmExpanded = false }
-                                    ) {
-                                        caps.supportedAlgorithms.forEach { algo ->
-                                            DropdownMenuItem(
-                                                text = { Text(algo.label) },
-                                                onClick = {
-                                                    selectedAlgorithm = algo
-                                                    algorithmExpanded = false
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(10.dp))
+                    AnimatedVisibility(
+                        visible = advancedExpanded,
+                        enter = expandVertically(
+                            animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+                            expandFrom = Alignment.Top
+                        ) + fadeIn(animationSpec = tween(durationMillis = 120)),
+                        exit = shrinkVertically(
+                            animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+                            shrinkTowards = Alignment.Top
+                        ) + fadeOut(animationSpec = tween(durationMillis = 100))
+                    ) {
+                        CompressAdvancedOptions(
+                            supportedAlgorithms = caps.supportedAlgorithms,
+                            selectedAlgorithm = selectedAlgorithm,
+                            onSelectAlgorithm = { selectedAlgorithm = it },
+                            supportsPassword = caps.supportsPassword,
+                            password = password,
+                            onPasswordChange = { password = it },
+                            supportsSplit = caps.supportsSplit,
+                            splitSizeMb = splitSizeMb,
+                            onSplitSizeChange = { input ->
+                                if (input.all { it.isDigit() }) splitSizeMb = input
                             }
-
-                            if (caps.supportsPassword) {
-                                OutlinedTextField(
-                                    value = password,
-                                    onValueChange = { password = it },
-                                    label = { Text(stringResource(R.string.compress_password)) },
-                                    singleLine = true,
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                            }
-
-                            if (caps.supportsSplit) {
-                                OutlinedTextField(
-                                    value = splitSizeMb,
-                                    onValueChange = { input ->
-                                        if (input.all { it.isDigit() }) splitSizeMb = input
-                                    },
-                                    label = { Text(stringResource(R.string.compress_split_size_mb)) },
-                                    placeholder = { Text(stringResource(R.string.compress_split_hint)) },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
+                        )
                     }
                 }
             }
@@ -464,6 +420,125 @@ fun CompressDialog(
             }
         }
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ArchiveFormatDropdown(
+    selectedBackend: ArchiveBackend,
+    backends: List<ArchiveBackend>,
+    onSelectBackend: (ArchiveBackend) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { expanded = !expanded }
+    ) {
+        OutlinedTextField(
+            value = selectedBackend.displayName,
+            onValueChange = {},
+            readOnly = true,
+            label = { Text(stringResource(R.string.dialog_archive_format)) },
+            trailingIcon = {
+                ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
+            },
+            modifier = Modifier
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                .fillMaxWidth()
+        )
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            backends.forEach { backend ->
+                DropdownMenuItem(
+                    text = { Text(backend.displayName) },
+                    onClick = {
+                        onSelectBackend(backend)
+                        expanded = false
+                    }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CompressAdvancedOptions(
+    supportedAlgorithms: List<CompressionAlgorithm>,
+    selectedAlgorithm: CompressionAlgorithm,
+    onSelectAlgorithm: (CompressionAlgorithm) -> Unit,
+    supportsPassword: Boolean,
+    password: String,
+    onPasswordChange: (String) -> Unit,
+    supportsSplit: Boolean,
+    splitSizeMb: String,
+    onSplitSizeChange: (String) -> Unit
+) {
+    var algorithmExpanded by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.padding(top = 6.dp)) {
+        if (supportedAlgorithms.size > 1) {
+            ExposedDropdownMenuBox(
+                expanded = algorithmExpanded,
+                onExpandedChange = { algorithmExpanded = !algorithmExpanded }
+            ) {
+                OutlinedTextField(
+                    value = selectedAlgorithm.label,
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text(stringResource(R.string.compress_algorithm)) },
+                    trailingIcon = {
+                        ExposedDropdownMenuDefaults.TrailingIcon(expanded = algorithmExpanded)
+                    },
+                    modifier = Modifier
+                        .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                        .fillMaxWidth()
+                )
+                ExposedDropdownMenu(
+                    expanded = algorithmExpanded,
+                    onDismissRequest = { algorithmExpanded = false }
+                ) {
+                    supportedAlgorithms.forEach { algo ->
+                        DropdownMenuItem(
+                            text = { Text(algo.label) },
+                            onClick = {
+                                onSelectAlgorithm(algo)
+                                algorithmExpanded = false
+                            }
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        if (supportsPassword) {
+            OutlinedTextField(
+                value = password,
+                onValueChange = onPasswordChange,
+                label = { Text(stringResource(R.string.compress_password)) },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        if (supportsSplit) {
+            OutlinedTextField(
+                value = splitSizeMb,
+                onValueChange = onSplitSizeChange,
+                label = { Text(stringResource(R.string.compress_split_size_mb)) },
+                placeholder = { Text(stringResource(R.string.compress_split_hint)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
 }
 
 @Composable
@@ -607,7 +682,7 @@ fun CreateEntryDialog(
             return@LaunchedEffect
         }
         asyncCheck = null
-        kotlinx.coroutines.delay(120L)
+        kotlinx.coroutines.delay(120L.milliseconds)
         asyncCheck = onValidatePath(trimmed)
     }
 
