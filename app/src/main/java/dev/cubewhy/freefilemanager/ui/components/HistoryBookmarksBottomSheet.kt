@@ -581,8 +581,7 @@ private fun BookmarksTabContent(
                                         } else {
                                             onOpenBookmark(bookmark)
                                         }
-                                    },
-                                    onLongClick = null
+                                    }
                                 )
                                 .padding(
                                     start = 16.dp,
