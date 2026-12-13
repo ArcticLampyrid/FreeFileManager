@@ -24,7 +24,10 @@ class AppContainer(appContext: Context) {
         store = remoteStorageStore,
         registry = remoteProtocolRegistry,
         cacheDir = appContext.cacheDir
-    )
+    ).apply {
+        val settingsPrefs = appContext.getSharedPreferences("ffm_settings", Context.MODE_PRIVATE)
+        remoteSearchEnabled = settingsPrefs.getBoolean("remote_search_enabled", true)
+    }
     val mountedStorageStore = MountedStorageStore(appContext)
     val vfsManager = VfsManager().apply {
         val settingsPrefs = appContext.getSharedPreferences("ffm_settings", Context.MODE_PRIVATE)

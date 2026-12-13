@@ -21,11 +21,18 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.milliseconds
 
 class VfsSearchEngine(private val vfsManager: VfsManager) {
     fun search(request: SearchRequest): Flow<SearchProgressState> {
-        vfsManager.searchFastPath(request)?.let { return it }
-        return searchGeneric(request)
+        val fastPath = vfsManager.searchFastPath(request) ?: return searchGeneric(request)
+        return channelFlow {
+            try {
+                fastPath.collect { send(it) }
+            } catch (_: UnsupportedOperationException) {
+                searchGeneric(request).collect { send(it) }
+            }
+        }
     }
 
     fun searchGeneric(request: SearchRequest): Flow<SearchProgressState> = channelFlow {
@@ -46,7 +53,7 @@ class VfsSearchEngine(private val vfsManager: VfsManager) {
 
         val emitterJob = launch {
             while (!done.get()) {
-                delay(60L)
+                delay(60L.milliseconds)
                 val snapshot = synchronized(hits) { hits.toList() }
                 send(
                     SearchProgressState(
@@ -113,7 +120,7 @@ class VfsSearchEngine(private val vfsManager: VfsManager) {
                                     if (hasContentFilter) {
                                         if (node.isDirectory || node.size == 0L) continue
                                         val match =
-                                            scanFileContent(node, contentMatcher!!) ?: continue
+                                            scanFileContent(node, contentMatcher) ?: continue
                                         val rel =
                                             buildRelativePath(rootDisplay, node.uri.displayPath())
                                         hits.add(
@@ -247,5 +254,49 @@ class VfsSearchEngine(private val vfsManager: VfsManager) {
     private fun buildRelativePath(rootDisplay: String, fullDisplay: String): String {
         if (rootDisplay.isEmpty() || rootDisplay == "/") return fullDisplay
         return fullDisplay.removePrefix(rootDisplay).trimStart('/').ifEmpty { fullDisplay }
+    }
+
+    companion object {
+        internal fun buildNameMatcher(
+            query: String,
+            mode: NameMatchMode,
+            matchCase: Boolean
+        ): (String) -> Boolean {
+            if (query.isEmpty()) return { true }
+            val ignoreCase = !matchCase
+            return when (mode) {
+                NameMatchMode.CONTAINS -> { name -> name.contains(query, ignoreCase = ignoreCase) }
+                NameMatchMode.STARTS_WITH -> { name -> name.startsWith(query, ignoreCase = ignoreCase) }
+                NameMatchMode.ENDS_WITH -> { name -> name.endsWith(query, ignoreCase = ignoreCase) }
+                NameMatchMode.EXACT -> { name -> name.equals(query, ignoreCase = ignoreCase) }
+                NameMatchMode.WILDCARD -> { name ->
+                    val options = if (ignoreCase) setOf(RegexOption.IGNORE_CASE) else emptySet()
+                    val regex = Regex(wildcardToRegexPattern(query), options)
+                    regex.matches(name)
+                }
+                NameMatchMode.REGEX -> { name ->
+                    val options = if (ignoreCase) setOf(RegexOption.IGNORE_CASE) else emptySet()
+                    val regex = Regex(query, options)
+                    regex.containsMatchIn(name)
+                }
+            }
+        }
+
+        internal fun wildcardToRegexPattern(pattern: String): String {
+            val sb = StringBuilder(pattern.length + 16)
+            sb.append('^')
+            for (ch in pattern) {
+                when (ch) {
+                    '*' -> sb.append(".*")
+                    '?' -> sb.append('.')
+                    '.', '+', '(', ')', '[', ']', '{', '}', '^', '$', '|', '\\' -> {
+                        sb.append('\\').append(ch)
+                    }
+                    else -> sb.append(ch)
+                }
+            }
+            sb.append('$')
+            return sb.toString()
+        }
     }
 }

@@ -16,6 +16,13 @@ data class RemoteEntry(
     val isBrokenSymlink: Boolean = false
 )
 
+data class RemoteSearchHit(
+    val relativePath: String,
+    val isDirectory: Boolean,
+    val matchLineNumber: Int? = null,
+    val matchPreview: String? = null
+)
+
 interface RemoteClient : Closeable {
     suspend fun testConnection()
     suspend fun list(relativePath: String): List<RemoteEntry>
@@ -53,6 +60,18 @@ interface RemoteClient : Closeable {
         sourceRelativePath: String,
         destinationRelativePath: String,
         recursive: Boolean = false
+    ): Boolean = false
+
+    fun supportsRemoteSearch(): Boolean = false
+
+    /**
+     * Stream search matches via remote command execution.
+     * Return false if remote search is unavailable so VfsSearchEngine falls back to generic traversal.
+     */
+    suspend fun searchRemote(
+        relativePath: String,
+        request: dev.cubewhy.freefilemanager.search.SearchRequest,
+        onHit: suspend (RemoteSearchHit) -> Unit
     ): Boolean = false
 }
 

@@ -530,4 +530,7 @@
     <string name="settings_back_behavior_history">Previous folder in history</string>
     <string name="settings_back_behavior_parent">Parent directory</string>
     <string name="action_switch_storage">Switch storage</string>
+    <string name="settings_search_section">Search</string>
+    <string name="settings_remote_search_title">Search remotely over SSH if available</string>
+    <string name="settings_remote_search_desc">Run fd, rg, find, or grep on the SFTP server for faster search, falling back to VFS traversal if unavailable.</string>
 </resources>

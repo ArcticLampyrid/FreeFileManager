@@ -219,7 +219,8 @@ data class FileManagerUiState(
     val showServer: Boolean = false,
     val customSuPath: String = "",
     val autoBackupOnSave: Boolean = false,
-    val autoBackupOnRemote: Boolean = false
+    val autoBackupOnRemote: Boolean = false,
+    val remoteSearchEnabled: Boolean = true
 ) {
     val orderedExternalStorages: List<ExternalStorageEntry>
         get() {
@@ -382,6 +383,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 customSuPath = backendManager.customSuPath,
                 autoBackupOnSave = autoBackupOnSave,
                 autoBackupOnRemote = autoBackupOnRemote,
+                remoteSearchEnabled = settingsPrefs.getBoolean(KEY_REMOTE_SEARCH, true),
             )
         )
         uiState = _uiState.asStateFlow()
@@ -400,6 +402,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         if (_uiState.value.autoCheckUpdates) {
             checkForUpdates(manual = false)
         }
+    }
+
+    fun setRemoteSearchEnabled(enabled: Boolean) {
+        settingsPrefs.edit { putBoolean(KEY_REMOTE_SEARCH, enabled) }
+        remoteVfsProvider.remoteSearchEnabled = enabled
+        _uiState.update { it.copy(remoteSearchEnabled = enabled) }
     }
 
     fun cancelPaneLoading(side: PaneSide = _uiState.value.activePane) {
@@ -2858,5 +2866,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         private const val KEY_AUTO_BACKUP_ON_SAVE = "auto_backup_on_save"
         private const val KEY_AUTO_BACKUP_ON_REMOTE = "auto_backup_on_remote"
         const val KEY_BACK_BUTTON_BEHAVIOR = "back_button_behavior"
+        private const val KEY_REMOTE_SEARCH = "remote_search_enabled"
     }
 }

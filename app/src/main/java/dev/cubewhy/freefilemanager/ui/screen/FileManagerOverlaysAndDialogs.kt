@@ -169,6 +169,7 @@ internal fun FileManagerOverlays(
                 autoBackupOnRemote = uiState.autoBackupOnRemote,
                 backButtonBehavior = uiState.backButtonBehavior,
                 storageRoots = directoryPickerRoots,
+                remoteSearchEnabled = uiState.remoteSearchEnabled,
                 onSelectMode = { viewModel.selectBackendMode(it) },
                 onSetCustomSuPath = { viewModel.setCustomSuPath(it) },
                 onSetHomeUri = { side, uri -> viewModel.setHomeUri(side, uri) },
@@ -176,6 +177,7 @@ internal fun FileManagerOverlays(
                 onToggleAutoCheckUpdates = { viewModel.setAutoCheckUpdates(it) },
                 onToggleAutoBackupOnSave = { viewModel.setAutoBackupOnSave(it) },
                 onToggleAutoBackupOnRemote = { viewModel.setAutoBackupOnRemote(it) },
+                onToggleRemoteSearch = { viewModel.setRemoteSearchEnabled(it) },
                 onSelectBackButtonBehavior = { viewModel.setBackButtonBehavior(it) },
                 onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
                 onBack = { viewModel.closeSettings() }

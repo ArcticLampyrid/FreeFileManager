@@ -1,20 +1,34 @@
 package dev.cubewhy.freefilemanager.vfs.remote
 
+import dev.cubewhy.freefilemanager.search.SearchHit
+import dev.cubewhy.freefilemanager.search.SearchProgressState
+import dev.cubewhy.freefilemanager.search.SearchRequest
 import dev.cubewhy.freefilemanager.vfs.DiskUsage
 import dev.cubewhy.freefilemanager.vfs.VfsNode
 import dev.cubewhy.freefilemanager.vfs.VfsProvider
 import dev.cubewhy.freefilemanager.vfs.VfsUri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.milliseconds
 
 class RemoteVfsProvider(
     private val store: RemoteStorageStore,
     private val registry: RemoteProtocolRegistry,
     private val cacheDir: File
 ) : VfsProvider {
+
+    @Volatile
+    var remoteSearchEnabled: Boolean = true
 
     override val scheme: String = VfsUri.SCHEME_REMOTE
 
@@ -203,6 +217,82 @@ class RemoteVfsProvider(
     ): String? {
         val parsed = parse(uri)
         return clientFor(parsed.configId).calculateChecksum(parsed.relativePath, algorithm)
+    }
+
+    override fun searchFastPath(
+        request: SearchRequest
+    ): kotlinx.coroutines.flow.Flow<SearchProgressState>? {
+        if (!remoteSearchEnabled) return null
+        val parsed = parse(request.rootUri)
+        val client = runCatching { clientFor(parsed.configId) }.getOrNull() ?: return null
+        if (!client.supportsRemoteSearch()) return null
+
+        return kotlinx.coroutines.flow.channelFlow {
+            val startTime = System.currentTimeMillis()
+            val hits = Collections.synchronizedList(
+                ArrayList<SearchHit>()
+            )
+            val scanned = AtomicInteger(0)
+            val done = AtomicBoolean(false)
+
+            val emitterJob = launch {
+                while (!done.get()) {
+                    delay(60L.milliseconds)
+                    val snapshot = synchronized(hits) { hits.toList() }
+                    send(
+                        SearchProgressState(
+                            isRunning = true,
+                            scannedCount = scanned.get(),
+                            hits = snapshot,
+                            elapsedMs = System.currentTimeMillis() - startTime
+                        )
+                    )
+                }
+            }
+
+            val succeeded = try {
+                client.searchRemote(parsed.relativePath, request) { match ->
+                    scanned.incrementAndGet()
+                    val fullRel = if (parsed.relativePath.isEmpty()) {
+                        match.relativePath
+                    } else {
+                        "${parsed.relativePath}/${match.relativePath}"
+                    }
+                    val nodeUri = VfsUri.remote(parsed.configId, fullRel)
+                    val name = match.relativePath.substringAfterLast('/')
+                    val node = VfsNode(
+                        uri = nodeUri,
+                        name = name,
+                        isDirectory = match.isDirectory
+                    )
+                    hits.add(
+                        SearchHit(
+                            node = node,
+                            relativePath = match.relativePath,
+                            matchLineNumber = match.matchLineNumber,
+                            matchPreview = match.matchPreview
+                        )
+                    )
+                }
+            } finally {
+                done.set(true)
+                emitterJob.cancel()
+            }
+
+            if (!succeeded) {
+                throw UnsupportedOperationException("Remote search unavailable, falling back to VFS traversal")
+            }
+
+            val finalHits = synchronized(hits) { hits.toList() }
+            send(
+                SearchProgressState(
+                    isRunning = false,
+                    scannedCount = scanned.get(),
+                    hits = finalHits,
+                    elapsedMs = System.currentTimeMillis() - startTime
+                )
+            )
+        }.flowOn(Dispatchers.IO)
     }
 
     private fun RemoteEntry.toVfsNode(uri: VfsUri): VfsNode = VfsNode(

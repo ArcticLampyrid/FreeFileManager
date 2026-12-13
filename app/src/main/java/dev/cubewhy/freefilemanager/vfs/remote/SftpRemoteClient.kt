@@ -1,5 +1,6 @@
 package dev.cubewhy.freefilemanager.vfs.remote
 
+import android.util.Base64
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.JSch
@@ -8,6 +9,9 @@ import com.jcraft.jsch.SftpATTRS
 import com.jcraft.jsch.SftpException
 import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.UserInfo
+import dev.cubewhy.freefilemanager.search.NameMatchMode
+import dev.cubewhy.freefilemanager.search.SearchRequest
+import dev.cubewhy.freefilemanager.search.VfsSearchEngine
 import dev.cubewhy.freefilemanager.util.ChecksumAlgorithm
 import dev.cubewhy.freefilemanager.vfs.DiskUsage
 import dev.cubewhy.freefilemanager.vfs.remote.protocols.SftpAuth
@@ -20,16 +24,20 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.BufferedReader
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.FilterInputStream
 import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.InputStreamReader
 import java.io.OutputStream
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -261,7 +269,7 @@ class SftpRemoteClient(private val displayName: String, private val options: Sft
         val raw = ch.ls(fullPath)
         buildList {
             for (item in raw) {
-                val entry = item as? ChannelSftp.LsEntry ?: continue
+                val entry = item ?: continue
                 val name = entry.filename ?: continue
                 if (name == "." || name == "..") continue
                 val childPath = if (fullPath == "/") "/$name" else "$fullPath/$name"
@@ -358,7 +366,7 @@ class SftpRemoteClient(private val displayName: String, private val options: Sft
         if (attrs.isDir && !attrs.isLink) {
             val entries = ch.ls(fullPath)
             for (item in entries) {
-                val entry = item as? ChannelSftp.LsEntry ?: continue
+                val entry = item ?: continue
                 val name = entry.filename ?: continue
                 if (name == "." || name == "..") continue
                 val childPath = if (fullPath == "/") "/$name" else "$fullPath/$name"
@@ -409,7 +417,7 @@ class SftpRemoteClient(private val displayName: String, private val options: Sft
         if (recursive && attrs.isDir && !attrs.isLink) {
             val entries = ch.ls(fullPath)
             for (item in entries) {
-                val entry = item as? ChannelSftp.LsEntry ?: continue
+                val entry = item ?: continue
                 val name = entry.filename ?: continue
                 if (name == "." || name == "..") continue
                 val childPath = if (fullPath == "/") "/$name" else "$fullPath/$name"
@@ -643,5 +651,259 @@ class SftpRemoteClient(private val displayName: String, private val options: Sft
             symlinkTarget = symlinkTarget,
             isBrokenSymlink = broken
         )
+    }
+
+    override fun supportsRemoteSearch(): Boolean = true
+
+    override suspend fun searchRemote(
+        relativePath: String,
+        request: SearchRequest,
+        onHit: suspend (RemoteSearchHit) -> Unit
+    ): Boolean = withContext(Dispatchers.IO) {
+        val fullPath = combineRemotePath(options.basePath, relativePath)
+        if (fullPath.contains('\u0000') ||
+            request.nameQuery.contains('\u0000') ||
+            request.contentQuery.contains('\u0000')
+        ) {
+            return@withContext false
+        }
+
+        val hasContent = request.contentQuery.isNotEmpty()
+        val nameMatcher = VfsSearchEngine.buildNameMatcher(
+            request.nameQuery,
+            request.nameMatchMode,
+            request.nameMatchCase
+        )
+        val script = if (hasContent) {
+            buildRemoteContentSearchScript(fullPath, request)
+        } else {
+            buildRemoteNameSearchScript(fullPath, request)
+        }
+
+        repeat(2) { attempt ->
+            var channel: ChannelExec? = null
+            var cancellationHandle: DisposableHandle? = null
+            try {
+                val activeSession = ensureSession()
+                val execChannel = activeSession.openChannel("exec") as ChannelExec
+                channel = execChannel
+                execChannel.setCommand("/bin/sh -s")
+                execChannel.inputStream = ByteArrayInputStream(script.toByteArray(Charsets.UTF_8))
+                execChannel.setErrStream(null)
+
+                val stdout = execChannel.inputStream
+                cancellationHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                    if (cause is CancellationException) {
+                        runCatching { execChannel.disconnect() }
+                    }
+                }
+
+                execChannel.connect(15_000)
+
+                var sawHandshake = false
+                var currentIsDir = false
+                BufferedReader(InputStreamReader(stdout, Charsets.UTF_8), 64 * 1024).use { reader ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val rawLine = reader.readLine() ?: break
+                        if (rawLine.isEmpty()) continue
+
+                        if (!sawHandshake) {
+                            if (rawLine == SEARCH_MARKER_OK) {
+                                sawHandshake = true
+                            }
+                            continue
+                        }
+                        if (rawLine == SEARCH_MARKER_DIR) {
+                            currentIsDir = true
+                            continue
+                        }
+                        if (rawLine == SEARCH_MARKER_FILE) {
+                            currentIsDir = false
+                            continue
+                        }
+
+                        if (hasContent) {
+                            val parsed = parseContentSearchLine(rawLine) ?: continue
+                            val cleanRel = parsed.first.removePrefix("./").trimStart('/')
+                            if (cleanRel.isEmpty()) continue
+                            if (!request.includeHidden && hasHiddenSegment(cleanRel)) continue
+                            val name = cleanRel.substringAfterLast('/')
+                            if (!nameMatcher(name)) continue
+                            onHit(
+                                RemoteSearchHit(
+                                    relativePath = cleanRel,
+                                    isDirectory = false,
+                                    matchLineNumber = parsed.second,
+                                    matchPreview = parsed.third
+                                )
+                            )
+                        } else {
+                            val cleanRel = rawLine.removePrefix("./").trimStart('/').trimEnd('/')
+                            if (cleanRel.isEmpty() || cleanRel == ".") continue
+                            if (!request.includeHidden && hasHiddenSegment(cleanRel)) continue
+                            val name = cleanRel.substringAfterLast('/')
+                            if (!nameMatcher(name)) continue
+                            onHit(
+                                RemoteSearchHit(
+                                    relativePath = cleanRel,
+                                    isDirectory = currentIsDir
+                                )
+                            )
+                        }
+                    }
+                }
+
+                val deadline = System.currentTimeMillis() + 2_000L
+                while (!execChannel.isClosed && System.currentTimeMillis() < deadline) {
+                    delay(10.milliseconds)
+                }
+
+                if (!sawHandshake) return@withContext false
+
+                val exitCode = execChannel.exitStatus
+                return@withContext when {
+                    exitCode == 0 -> true
+                    hasContent && exitCode == 1 -> true
+                    else -> false
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e.hasCause<SshAuthCancelledException>()) {
+                    throw e as? IOException ?: SshAuthCancelledException()
+                }
+                if (session?.isConnected != true && attempt == 0) {
+                    sessionMutex.withLock { closeSessionInternal() }
+                } else {
+                    return@withContext false
+                }
+            } finally {
+                cancellationHandle?.dispose()
+                runCatching { channel?.disconnect() }
+            }
+        }
+        false
+    }
+
+    private fun buildRemoteNameSearchScript(fullPath: String, request: SearchRequest): String {
+        val pathB64 = encodeBase64(fullPath)
+        val fdPatternB64 = encodeBase64(buildFdRegexPattern(request.nameQuery, request.nameMatchMode))
+
+        val fdFlags = buildString {
+            append("--color never --no-ignore ")
+            if (request.includeHidden) append("--hidden ")
+            if (!request.includeSubdirectories) append("--max-depth 1 ")
+            append(if (request.nameMatchCase) "--case-sensitive " else "--ignore-case ")
+        }
+        val rgFlags = buildString {
+            append("--files --color never --no-ignore ")
+            if (request.includeHidden) append("--hidden ")
+            if (!request.includeSubdirectories) append("--max-depth 1 ")
+        }
+        val findDepth = if (!request.includeSubdirectories) "-maxdepth 1 " else ""
+
+        return """
+            b64d() { printf '%s' "$1" | base64 -d 2>/dev/null || printf '%s' "$1" | base64 -D 2>/dev/null; }
+            TARGET_DIR=${'$'}(b64d '$pathB64') || exit 126
+            FD_PAT=${'$'}(b64d '$fdPatternB64') || exit 126
+            cd -- "${'$'}TARGET_DIR" 2>/dev/null || exit 126
+            printf '%s\n' '$SEARCH_MARKER_OK'
+            if command -v fd >/dev/null 2>&1; then
+                printf '%s\n' '$SEARCH_MARKER_DIR'
+                fd $fdFlags--type d -- "${'$'}FD_PAT" . 2>/dev/null
+                printf '%s\n' '$SEARCH_MARKER_FILE'
+                fd $fdFlags--type f --type l -- "${'$'}FD_PAT" . 2>/dev/null
+            elif command -v fdfind >/dev/null 2>&1; then
+                printf '%s\n' '$SEARCH_MARKER_DIR'
+                fdfind $fdFlags--type d -- "${'$'}FD_PAT" . 2>/dev/null
+                printf '%s\n' '$SEARCH_MARKER_FILE'
+                fdfind $fdFlags--type f --type l -- "${'$'}FD_PAT" . 2>/dev/null
+            elif command -v rg >/dev/null 2>&1; then
+                printf '%s\n' '$SEARCH_MARKER_FILE'
+                rg $rgFlags. 2>/dev/null
+            elif command -v find >/dev/null 2>&1; then
+                printf '%s\n' '$SEARCH_MARKER_DIR'
+                find . ${findDepth}-mindepth 1 -type d 2>/dev/null
+                printf '%s\n' '$SEARCH_MARKER_FILE'
+                find . ${findDepth}-mindepth 1 ! -type d 2>/dev/null
+            else
+                exit 127
+            fi
+        """.trimIndent() + "\n"
+    }
+
+    private fun buildRemoteContentSearchScript(fullPath: String, request: SearchRequest): String {
+        val pathB64 = encodeBase64(fullPath)
+        val queryB64 = encodeBase64(request.contentQuery)
+
+        val rgFlags = buildString {
+            append("--no-ignore --no-heading --with-filename --line-number --color never --max-count 1 ")
+            if (request.includeHidden) append("--hidden ")
+            if (!request.includeSubdirectories) append("--max-depth 1 ")
+            if (!request.contentUseRegex) append("--fixed-strings ")
+            append(if (request.contentMatchCase) "--case-sensitive " else "--ignore-case ")
+        }
+        val grepFlags = buildString {
+            append("-I -n -H -m 1 -D skip ")
+            append(if (request.contentUseRegex) "-E " else "-F ")
+            if (!request.contentMatchCase) append("-i ")
+        }
+        val grepCmd = if (request.includeSubdirectories) {
+            "grep -r $grepFlags-- \"\${'$'}QUERY\" . 2>/dev/null"
+        } else {
+            "find . -maxdepth 1 -mindepth 1 -type f -exec grep $grepFlags-- \"\${'$'}QUERY\" {} + 2>/dev/null"
+        }
+
+        return """
+            b64d() { printf '%s' "$1" | base64 -d 2>/dev/null || printf '%s' "$1" | base64 -D 2>/dev/null; }
+            TARGET_DIR=${'$'}(b64d '$pathB64') || exit 126
+            QUERY=${'$'}(b64d '$queryB64') || exit 126
+            cd -- "${'$'}TARGET_DIR" 2>/dev/null || exit 126
+            printf '%s\n' '$SEARCH_MARKER_OK'
+            if command -v rg >/dev/null 2>&1; then
+                rg $rgFlags-- "${'$'}QUERY" . 2>/dev/null
+            elif command -v grep >/dev/null 2>&1; then
+                $grepCmd
+            else
+                exit 127
+            fi
+        """.trimIndent() + "\n"
+    }
+
+    private fun encodeBase64(value: String): String =
+        Base64.encodeToString(value.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+
+    private fun buildFdRegexPattern(query: String, mode: NameMatchMode): String {
+        if (query.isEmpty()) return "."
+        return when (mode) {
+            NameMatchMode.CONTAINS -> Regex.escape(query)
+            NameMatchMode.STARTS_WITH -> "^${Regex.escape(query)}"
+            NameMatchMode.ENDS_WITH -> "${Regex.escape(query)}$"
+            NameMatchMode.EXACT -> "^${Regex.escape(query)}$"
+            NameMatchMode.WILDCARD -> VfsSearchEngine.wildcardToRegexPattern(query)
+            NameMatchMode.REGEX -> query
+        }
+    }
+
+    private fun parseContentSearchLine(line: String): Triple<String, Int, String>? {
+        val firstColon = line.indexOf(':')
+        if (firstColon <= 0) return null
+        val secondColon = line.indexOf(':', firstColon + 1)
+        if (secondColon <= firstColon + 1) return null
+        val path = line.substring(0, firstColon)
+        val lineNum = line.substring(firstColon + 1, secondColon).toIntOrNull() ?: return null
+        val preview = line.substring(secondColon + 1).trim().take(120)
+        return Triple(path, lineNum, preview)
+    }
+
+    private fun hasHiddenSegment(relativePath: String): Boolean {
+        return relativePath.split('/').any { it.startsWith(".") }
+    }
+
+    companion object {
+        private const val SEARCH_MARKER_OK = "__FFM_SEARCH_OK__"
+        private const val SEARCH_MARKER_DIR = "__FFM_SEARCH_DIR__"
+        private const val SEARCH_MARKER_FILE = "__FFM_SEARCH_FILE__"
     }
 }

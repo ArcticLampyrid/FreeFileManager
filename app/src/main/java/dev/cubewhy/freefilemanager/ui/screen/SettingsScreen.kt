@@ -73,6 +73,7 @@ fun SettingsScreen(
     autoBackupOnRemote: Boolean,
     backButtonBehavior: BackButtonBehavior,
     storageRoots: List<DirectoryPickerRoot> = emptyList(),
+    remoteSearchEnabled: Boolean,
     onSelectMode: (BackendMode) -> Unit,
     onSetCustomSuPath: (String) -> Unit,
     onSetHomeUri: (PaneSide, VfsUri) -> Unit,
@@ -80,6 +81,7 @@ fun SettingsScreen(
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
     onToggleAutoBackupOnSave: (Boolean) -> Unit,
     onToggleAutoBackupOnRemote: (Boolean) -> Unit,
+    onToggleRemoteSearch: (Boolean) -> Unit,
     onSelectBackButtonBehavior: (BackButtonBehavior) -> Unit,
     onCheckForUpdates: () -> Unit,
     onBack: () -> Unit
@@ -404,6 +406,41 @@ fun SettingsScreen(
                 Switch(
                     checked = calculateChecksumRemotely,
                     onCheckedChange = onToggleRemoteChecksum
+                )
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+            Text(
+                text = stringResource(R.string.settings_search_section),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleRemoteSearch(!remoteSearchEnabled) }
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.settings_remote_search_title),
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.settings_remote_search_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = remoteSearchEnabled,
+                    onCheckedChange = onToggleRemoteSearch
                 )
             }
 

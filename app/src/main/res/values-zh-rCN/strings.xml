@@ -530,4 +530,7 @@
     <string name="settings_back_behavior_history">返回历史记录中的上一目录</string>
     <string name="settings_back_behavior_parent">返回上级目录</string>
     <string name="action_switch_storage">切换存储</string>
+    <string name="settings_search_section">搜索</string>
+    <string name="settings_remote_search_title">可用时通过 SSH 在远端搜索</string>
+    <string name="settings_remote_search_desc">在 SFTP 连接中优先调用远端 fd、rg、find 或 grep 加速搜索，不可用时自动回退到 VFS 遍历。</string>
 </resources>
