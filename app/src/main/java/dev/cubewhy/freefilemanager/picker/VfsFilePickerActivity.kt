@@ -83,6 +83,7 @@ import dev.cubewhy.freefilemanager.ui.components.PredictiveBackContainer
 import dev.cubewhy.freefilemanager.ui.components.SortDialog
 import dev.cubewhy.freefilemanager.ui.components.SshAuthDialog
 import dev.cubewhy.freefilemanager.ui.screen.AnimatedPathText
+import dev.cubewhy.freefilemanager.ui.screen.AnimatedSelectedCountText
 import dev.cubewhy.freefilemanager.ui.screen.SearchScreen
 import dev.cubewhy.freefilemanager.ui.theme.FreeFileManagerTheme
 import dev.cubewhy.freefilemanager.vfs.VfsUri
@@ -219,25 +220,10 @@ private fun VfsFilePickerScreen(
                                             contentDescription = stringResource(R.string.action_cancel)
                                         )
                                     }
-                                    AnimatedContent(
-                                        targetState = uiState.pane.selectedUris.size,
-                                        transitionSpec = {
-                                            fadeIn(animationSpec = tween(140)) togetherWith
-                                                    fadeOut(animationSpec = tween(100))
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                        label = "picker_selected_count"
-                                    ) { count ->
-                                        Text(
-                                            text = stringResource(
-                                                R.string.msg_selected_count,
-                                                count
-                                            ),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                                    AnimatedSelectedCountText(
+                                        count = uiState.pane.selectedUris.size,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                     TextButton(
                                         onClick = { onConfirm(uiState.pane.selectedUris.toList()) }
                                     ) {

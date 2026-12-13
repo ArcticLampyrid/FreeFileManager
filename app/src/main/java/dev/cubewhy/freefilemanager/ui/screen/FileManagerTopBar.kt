@@ -11,6 +11,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
@@ -84,6 +86,7 @@ import dev.cubewhy.freefilemanager.ui.state.FileManagerViewModel
 import dev.cubewhy.freefilemanager.util.ByteSizeFormatter
 import dev.cubewhy.freefilemanager.vfs.VfsUri
 import kotlinx.coroutines.launch
+import androidx.compose.ui.platform.LocalLocale
 
 @Composable
 internal fun FileManagerTopBar(
@@ -137,12 +140,8 @@ internal fun FileManagerTopBar(
                             contentDescription = stringResource(R.string.action_cancel)
                         )
                     }
-                    Text(
-                        text = stringResource(
-                            R.string.msg_selected_count,
-                            activePaneState.selectedUris.size
-                        ),
-                        style = MaterialTheme.typography.titleSmall,
+                    AnimatedSelectedCountText(
+                        count = activePaneState.selectedUris.size,
                         modifier = Modifier.weight(1f)
                     )
                 } else {
@@ -517,8 +516,8 @@ private fun BackgroundTaskBanner(
 @Composable
 internal fun AnimatedPathText(
     path: String,
+    modifier: Modifier = Modifier,
     scrollState: ScrollState = rememberScrollState(),
-    modifier: Modifier = Modifier
 ) {
     val pathDiffHolder = remember { PathDiffHolder(path) }
     val pathDiff = pathDiffHolder.update(path)
@@ -620,4 +619,73 @@ private fun splitPathCommonPrefix(oldPath: String, newPath: String): Triple<Stri
         oldPath.substring(splitIndex),
         newPath.substring(splitIndex)
     )
+}
+
+private const val COUNT_PLACEHOLDER = 987
+
+@Composable
+internal fun AnimatedSelectedCountText(
+    count: Int,
+    modifier: Modifier = Modifier
+) {
+    val locale = LocalLocale.current.platformLocale
+    val placeholderToken = remember(locale) {
+        String.format(locale, "%d", COUNT_PLACEHOLDER)
+    }
+    val template = stringResource(R.string.msg_selected_count, COUNT_PLACEHOLDER)
+    val parts = remember(template, placeholderToken) {
+        template.split(placeholderToken, limit = 2)
+    }
+    val textStyle = MaterialTheme.typography.titleSmall
+
+    if (parts.size == 2) {
+        Row(
+            modifier = modifier,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (parts[0].isNotEmpty()) {
+                Text(text = parts[0], style = textStyle, maxLines = 1)
+            }
+            AnimatedContent(
+                targetState = count,
+                transitionSpec = {
+                    val rollingSpec = if (targetState > initialState) {
+                        (slideInVertically(animationSpec = tween(180)) { it } +
+                                fadeIn(animationSpec = tween(150))) togetherWith
+                                (slideOutVertically(animationSpec = tween(180)) { -it } +
+                                        fadeOut(animationSpec = tween(120)))
+                    } else {
+                        (slideInVertically(animationSpec = tween(180)) { -it } +
+                                fadeIn(animationSpec = tween(150))) togetherWith
+                                (slideOutVertically(animationSpec = tween(180)) { it } +
+                                        fadeOut(animationSpec = tween(120)))
+                    }
+                    rollingSpec.using(SizeTransform(clip = true))
+                },
+                label = "selected_count_roll"
+            ) { animatedCount ->
+                Text(
+                    text = String.format(locale, "%d", animatedCount),
+                    style = textStyle,
+                    maxLines = 1
+                )
+            }
+            if (parts[1].isNotEmpty()) {
+                Text(
+                    text = parts[1],
+                    style = textStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    } else {
+        Text(
+            text = stringResource(R.string.msg_selected_count, count),
+            style = textStyle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier
+        )
+    }
 }
