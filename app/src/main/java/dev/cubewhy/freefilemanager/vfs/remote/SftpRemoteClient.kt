@@ -79,6 +79,9 @@ class SftpRemoteClient(private val displayName: String, private val options: Sft
         }
 
         val newSession = jsch.getSession(options.username, options.host, options.port)
+        (options.auth as? SftpAuth.Password)?.let { auth ->
+            newSession.setPassword(auth.password.toByteArray())
+        }
 
         val cancelledByUser = AtomicBoolean(false)
         val triedSavedPasswordInKbd = AtomicBoolean(false)
