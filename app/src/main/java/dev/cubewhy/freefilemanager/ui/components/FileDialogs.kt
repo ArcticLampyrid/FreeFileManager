@@ -73,12 +73,14 @@ import dev.cubewhy.freefilemanager.vfs.CreatePathCheck
 import dev.cubewhy.freefilemanager.vfs.VfsNode
 import dev.cubewhy.freefilemanager.viewer.FileOpener
 import dev.cubewhy.freefilemanager.viewer.FileOpenerRegistry
+import dev.cubewhy.freefilemanager.viewer.ThumbnailLoader
 import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
 fun ConfirmDeleteDialog(
     targets: List<VfsNode>,
     openerRegistry: FileOpenerRegistry? = null,
+    thumbnailLoader: ThumbnailLoader? = null,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
@@ -141,32 +143,41 @@ fun ConfirmDeleteDialog(
                             .padding(vertical = 4.dp)
                     ) {
                         items(sortedTargets, key = { it.uri.toUriString() }) { node ->
-                            val opener = remember(node.uri, node.name, node.isDirectory, openerRegistry) {
-                                if (node.isDirectory) null else openerRegistry?.findDefaultOpener(node)
-                            }
-                            val icon = if (node.isDirectory) {
-                                Icons.Default.Folder
-                            } else {
-                                opener?.fileIcon ?: Icons.AutoMirrored.Filled.InsertDriveFile
-                            }
-                            val tint = if (node.isDirectory) {
-                                Color(0xFFFFB300)
-                            } else {
-                                opener?.fileIconTint ?: MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = null,
-                                    tint = tint,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                if (openerRegistry != null && thumbnailLoader != null) {
+                                    FileNodeIcon(
+                                        node = node,
+                                        openerRegistry = openerRegistry,
+                                        thumbnailLoader = thumbnailLoader,
+                                        size = 24.dp
+                                    )
+                                } else {
+                                    val opener = remember(node.uri, node.name, node.isDirectory, openerRegistry) {
+                                        if (node.isDirectory) null else openerRegistry?.findDefaultOpener(node)
+                                    }
+                                    val icon = if (node.isDirectory) {
+                                        Icons.Default.Folder
+                                    } else {
+                                        opener?.fileIcon ?: Icons.AutoMirrored.Filled.InsertDriveFile
+                                    }
+                                    val tint = if (node.isDirectory) {
+                                        Color(0xFFFFB300)
+                                    } else {
+                                        opener?.fileIconTint ?: MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = tint,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(

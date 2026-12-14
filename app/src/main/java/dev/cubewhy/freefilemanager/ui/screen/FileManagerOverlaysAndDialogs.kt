@@ -370,6 +370,7 @@ internal fun FileManagerDialogs(
         is FileDialogState.DeleteConfirm -> ConfirmDeleteDialog(
             targets = dialog.targets,
             openerRegistry = viewModel.fileOpenerRegistry,
+            thumbnailLoader = viewModel.thumbnailLoader,
             onDismiss = { viewModel.dismissDialog() },
             onConfirm = { viewModel.deleteEntries(dialog.targets) }
         )
