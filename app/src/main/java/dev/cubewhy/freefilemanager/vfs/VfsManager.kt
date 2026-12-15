@@ -136,35 +136,6 @@ class VfsManager {
     fun resolve(parent: VfsUri, childName: String): VfsUri =
         providerFor(parent).resolve(parent, childName)
 
-    suspend fun copy(source: VfsNode, targetDir: VfsUri): Unit = withContext(Dispatchers.IO) {
-        val targetProvider = providerFor(targetDir)
-        if (!targetProvider.isWritable(targetDir)) {
-            throw UnsupportedOperationException("Target filesystem is read-only")
-        }
-
-        if (source.isSymlink) {
-            copySymlink(source, targetDir, targetProvider, source.name) { _, _ -> }
-            return@withContext
-        }
-
-        if (source.uri == targetProvider.resolve(targetDir, source.name)) return@withContext
-
-        if (source.isDirectory) {
-            val destDir: VfsUri = targetProvider.createDirectory(targetDir, source.name)
-            val children: List<VfsNode> = list(source.uri).filterNot { it.isParentEntry }
-            for (child: VfsNode in children) {
-                copy(child, destDir)
-            }
-        } else {
-            val targetUri = targetProvider.resolve(targetDir, source.name)
-            openInputStream(source.uri).use { input ->
-                targetProvider.openOutputStream(targetUri).use { output ->
-                    input.copyTo(output)
-                }
-            }
-        }
-    }
-
     suspend fun renameWithProgress(
         source: VfsNode,
         requestedName: String,
