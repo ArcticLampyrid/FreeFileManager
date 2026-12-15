@@ -559,4 +559,8 @@
     <string name="editor_save_as_overwrite_message">\"%1$s\" already exists. Do you want to overwrite it?</string>
     <string name="editor_save_as_overwrite_confirm">Overwrite</string>
     <string name="editor_save_as_target_is_dir">A folder with this name already exists</string>
+    <string name="compress_confirm_password">Confirm password</string>
+    <string name="compress_password_mismatch">Passwords do not match</string>
+    <string name="compress_show_password">Show password</string>
+    <string name="compress_hide_password">Hide password</string>
 </resources>

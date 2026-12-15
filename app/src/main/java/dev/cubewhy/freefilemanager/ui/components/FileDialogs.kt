@@ -28,9 +28,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,6 +40,7 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -58,8 +60,10 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -318,11 +322,17 @@ fun CompressDialog(
     }
     var advancedExpanded by remember { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
     var splitSizeMb by remember { mutableStateOf("") }
 
     val caps = selectedBackend.capabilities.compression ?: return
     val hasAdvancedOptions =
         caps.supportsPassword || caps.supportsSplit || caps.supportedAlgorithms.size > 1
+    // 开启显示密码时跳过确认校验；隐藏密码且输入了内容时要求两次输入一致
+    val isPasswordValid =
+        !caps.supportsPassword || passwordVisible || password == confirmPassword
+
     val arrowRotation by animateFloatAsState(
         targetValue = if (advancedExpanded) 180f else 0f,
         animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
@@ -399,6 +409,10 @@ fun CompressDialog(
                             supportsPassword = caps.supportsPassword,
                             password = password,
                             onPasswordChange = { password = it },
+                            confirmPassword = confirmPassword,
+                            onConfirmPasswordChange = { confirmPassword = it },
+                            passwordVisible = passwordVisible,
+                            onPasswordVisibleChange = { passwordVisible = it },
                             supportsSplit = caps.supportsSplit,
                             splitSizeMb = splitSizeMb,
                             onSplitSizeChange = { input ->
@@ -420,7 +434,7 @@ fun CompressDialog(
                     }
                     onConfirm(selectedBackend, name, selectedAlgorithm, pwd, splitBytes)
                 },
-                enabled = name.isNotBlank()
+                enabled = name.isNotBlank() && isPasswordValid
             ) {
                 Text(stringResource(R.string.action_compress))
             }
@@ -484,6 +498,10 @@ private fun CompressAdvancedOptions(
     supportsPassword: Boolean,
     password: String,
     onPasswordChange: (String) -> Unit,
+    confirmPassword: String,
+    onConfirmPasswordChange: (String) -> Unit,
+    passwordVisible: Boolean,
+    onPasswordVisibleChange: (Boolean) -> Unit,
     supportsSplit: Boolean,
     splitSizeMb: String,
     onSplitSizeChange: (String) -> Unit
@@ -527,14 +545,82 @@ private fun CompressAdvancedOptions(
         }
 
         if (supportsPassword) {
+            val showMismatchError =
+                !passwordVisible && confirmPassword.isNotEmpty() && password != confirmPassword
+
             OutlinedTextField(
                 value = password,
                 onValueChange = onPasswordChange,
                 label = { Text(stringResource(R.string.compress_password)) },
                 singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
+                visualTransformation = if (passwordVisible) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = if (passwordVisible && !supportsSplit) {
+                        ImeAction.Done
+                    } else {
+                        ImeAction.Next
+                    }
+                ),
+                trailingIcon = {
+                    IconButton(onClick = { onPasswordVisibleChange(!passwordVisible) }) {
+                        Icon(
+                            imageVector = if (passwordVisible) {
+                                Icons.Default.VisibilityOff
+                            } else {
+                                Icons.Default.Visibility
+                            },
+                            contentDescription = stringResource(
+                                if (passwordVisible) {
+                                    R.string.compress_hide_password
+                                } else {
+                                    R.string.compress_show_password
+                                }
+                            )
+                        )
+                    }
+                },
                 modifier = Modifier.fillMaxWidth()
             )
+
+            AnimatedVisibility(
+                visible = !passwordVisible,
+                enter = expandVertically(
+                    animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+                    expandFrom = Alignment.Top
+                ) + fadeIn(animationSpec = tween(durationMillis = 120)),
+                exit = shrinkVertically(
+                    animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+                    shrinkTowards = Alignment.Top
+                ) + fadeOut(animationSpec = tween(durationMillis = 100))
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = confirmPassword,
+                        onValueChange = onConfirmPasswordChange,
+                        label = { Text(stringResource(R.string.compress_confirm_password)) },
+                        singleLine = true,
+                        isError = showMismatchError,
+                        supportingText = if (showMismatchError) {
+                            { Text(stringResource(R.string.compress_password_mismatch)) }
+                        } else {
+                            null
+                        },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = if (supportsSplit) ImeAction.Next else ImeAction.Done
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
         }
 
@@ -545,7 +631,10 @@ private fun CompressAdvancedOptions(
                 label = { Text(stringResource(R.string.compress_split_size_mb)) },
                 placeholder = { Text(stringResource(R.string.compress_split_hint)) },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done
+                ),
                 modifier = Modifier.fillMaxWidth()
             )
         }

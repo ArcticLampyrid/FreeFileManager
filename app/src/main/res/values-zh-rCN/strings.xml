@@ -559,4 +559,8 @@
     <string name="editor_save_as_overwrite_message">“%1$s”已存在，是否覆盖？</string>
     <string name="editor_save_as_overwrite_confirm">覆盖</string>
     <string name="editor_save_as_target_is_dir">已存在同名文件夹</string>
+    <string name="compress_confirm_password">确认密码</string>
+    <string name="compress_password_mismatch">两次输入的密码不一致</string>
+    <string name="compress_show_password">显示密码</string>
+    <string name="compress_hide_password">隐藏密码</string>
 </resources>
