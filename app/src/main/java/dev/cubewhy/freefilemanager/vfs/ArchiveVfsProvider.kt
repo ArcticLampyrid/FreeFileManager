@@ -16,6 +16,8 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 
+class UnsafeArchiveException(message: String) : SecurityException(message)
+
 class ArchiveVfsProvider(
     private val vfsManager: VfsManager,
     private val archiveRegistry: ArchiveRegistry,
@@ -37,13 +39,44 @@ class ArchiveVfsProvider(
 
     private val entryCache = ConcurrentHashMap<VfsUri, CachedArchiveEntries>()
 
+    private fun validateEntryPath(rawPath: String) {
+        if (rawPath.contains('\u0000')) {
+            throw UnsafeArchiveException("Unsafe archive: null byte detected in entry path")
+        }
+        if (rawPath.contains('\\')) {
+            throw UnsafeArchiveException("Unsafe archive: backslash separator in \"$rawPath\"")
+        }
+        if (rawPath.startsWith('/') || WINDOWS_DRIVE_PREFIX.containsMatchIn(rawPath)) {
+            throw UnsafeArchiveException("Unsafe archive: absolute entry path \"$rawPath\"")
+        }
+        if (rawPath.split('/').any { it == ".." }) {
+            throw UnsafeArchiveException("Unsafe archive: path traversal detected in \"$rawPath\"")
+        }
+    }
+
+    private fun validateInnerPath(rawInner: String) {
+        if (rawInner.isEmpty()) return
+        if (rawInner.contains('\u0000') || rawInner.contains('\\')) {
+            throw UnsafeArchiveException("Unsafe archive path: \"$rawInner\"")
+        }
+        val trimmed = rawInner.trim('/')
+        if (trimmed.isEmpty()) return
+        if (WINDOWS_DRIVE_PREFIX.containsMatchIn(trimmed) ||
+            trimmed.split('/').any { it == ".." }
+        ) {
+            throw UnsafeArchiveException("Unsafe archive: path traversal detected in \"$rawInner\"")
+        }
+    }
+
     private fun parse(uri: VfsUri): ParsedArchiveUri {
         val idx = uri.path.lastIndexOf(VfsUri.ARCHIVE_SEPARATOR)
         if (idx < 0) {
             throw IllegalArgumentException("Invalid archive URI: ${uri.toUriString()}")
         }
         val host = VfsUri.parse(uri.path.substring(0, idx))
-        val inner = uri.path.substring(idx + VfsUri.ARCHIVE_SEPARATOR.length).trim('/')
+        val rawInner = uri.path.substring(idx + VfsUri.ARCHIVE_SEPARATOR.length)
+        validateInnerPath(rawInner)
+        val inner = rawInner.trim('/')
         return ParsedArchiveUri(host, inner)
     }
 
@@ -98,6 +131,9 @@ class ArchiveVfsProvider(
             val entries = withArchivePassword(hostUri, archiveName) { password ->
                 backend.readEntries(file, archiveName, password)
             }
+            // Validate all entries before caching or returning to prevent Zip-Slip
+            entries.forEach { validateEntryPath(it.path) }
+
             if (hostStat != null && hostStat.size > 0L) {
                 entryCache[hostUri] = CachedArchiveEntries(
                     size = hostStat.size,
@@ -285,9 +321,11 @@ class ArchiveVfsProvider(
     }
 
     override fun resolve(parent: VfsUri, childName: String): VfsUri {
+        validateEntryPath(childName)
         val parsed = parse(parent)
+        val cleanChild = childName.trim('/')
         val childInner =
-            if (parsed.innerPath.isEmpty()) childName else "${parsed.innerPath}/$childName"
+            if (parsed.innerPath.isEmpty()) cleanChild else "${parsed.innerPath}/$cleanChild"
         return VfsUri.archive(parsed.hostUri, childInner)
     }
 
@@ -322,5 +360,9 @@ class ArchiveVfsProvider(
                 fromCache = false
             }
         }
+    }
+
+    companion object {
+        private val WINDOWS_DRIVE_PREFIX = Regex("^[A-Za-z]:")
     }
 }
