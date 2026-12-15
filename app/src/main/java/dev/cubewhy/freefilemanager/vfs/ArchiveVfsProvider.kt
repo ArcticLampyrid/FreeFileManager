@@ -6,6 +6,7 @@ import dev.cubewhy.freefilemanager.archive.ArchivePasswordCancelledException
 import dev.cubewhy.freefilemanager.archive.ArchivePasswordManager
 import dev.cubewhy.freefilemanager.archive.ArchivePasswordRequiredException
 import dev.cubewhy.freefilemanager.archive.ArchiveRegistry
+import dev.cubewhy.freefilemanager.archive.ArchiveUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -29,6 +30,12 @@ class ArchiveVfsProvider(
     private data class ParsedArchiveUri(
         val hostUri: VfsUri,
         val innerPath: String
+    )
+
+    private data class ResolvedArchiveHost(
+        val primaryFile: File,
+        val backend: ArchiveBackend,
+        val cleanup: () -> Unit
     )
 
     data class CachedArchiveEntries(
@@ -89,27 +96,141 @@ class ArchiveVfsProvider(
         val parsed = parse(uri)
         if (parsed.hostUri.scheme != VfsUri.SCHEME_LOCAL) return false
         val file = File(parsed.hostUri.path)
-        return file.canWrite() &&
-                archiveRegistry.resolveReadable(file, parsed.hostUri.path)?.canModify(file) == true
+        if (!file.canWrite()) return false
+        val backend = archiveRegistry.resolveReadable(file, parsed.hostUri.path) ?: return false
+        if (backend.isPotentialSplitVolume(file.name)) {
+            val siblings = file.parentFile?.listFiles()?.filter { it.isFile }?.map { it.name }.orEmpty()
+            val volumes = runCatching { backend.resolveVolumeNames(file.name, siblings) }
+                .getOrDefault(emptyList())
+            if (volumes.size > 1) return false
+        }
+        return backend.canModify(file)
     }
 
-    private suspend fun resolveHostFile(hostUri: VfsUri): Pair<File, Boolean> {
+    private suspend fun resolveArchiveHost(hostUri: VfsUri): ResolvedArchiveHost {
+        val archiveName = hostUri.displayPath().substringAfterLast('/')
+        val parentUri = vfsManager.parentOf(hostUri)
+        val nameMatchedBackend = archiveRegistry.findReadableFor(archiveName)
+
+        // Fast path for directly readable local archives (single or multi-volume)
         if (hostUri.scheme == VfsUri.SCHEME_LOCAL) {
-            val direct = File(hostUri.path)
-            if (direct.canRead()) return direct to false
+            val directFile = File(hostUri.path)
+            if (directFile.canRead()) {
+                val backend = nameMatchedBackend ?: requireBackend(hostUri, directFile)
+                if (!backend.isPotentialSplitVolume(archiveName)) {
+                    return ResolvedArchiveHost(
+                        primaryFile = directFile,
+                        backend = backend,
+                        cleanup = {}
+                    )
+                }
+                val parentDir = directFile.parentFile
+                val siblings = parentDir?.listFiles()?.filter { it.isFile }?.map { it.name }.orEmpty()
+                val volumeNames = backend.resolveVolumeNames(archiveName, siblings)
+                if (volumeNames.isEmpty()) {
+                    return ResolvedArchiveHost(
+                        primaryFile = directFile,
+                        backend = backend,
+                        cleanup = {}
+                    )
+                }
+                val localVolumeFiles = volumeNames.map { File(parentDir, it) }
+                if (localVolumeFiles.all { it.isFile && it.canRead() }) {
+                    return ResolvedArchiveHost(
+                        primaryFile = localVolumeFiles.first(),
+                        backend = backend,
+                        cleanup = {}
+                    )
+                }
+            }
         }
-        val temp = withContext(Dispatchers.IO) {
-            File.createTempFile("vfs_archive_", ".tmp", cacheDir)
+
+        // Materialize host archive (and any sibling split volumes) into a temporary session directory
+        val sessionDir = withContext(Dispatchers.IO) {
+            File(cacheDir, "vfs_archive_${System.nanoTime()}").apply { mkdirs() }
         }
         try {
-            vfsManager.openInputStream(hostUri).use { input ->
-                FileOutputStream(temp).use { output -> input.copyTo(output) }
+            val initialLocalFile = copyUriToFile(hostUri, File(sessionDir, archiveName.ifEmpty { "archive" }))
+            val backend = nameMatchedBackend
+                ?: findMagicBackendWithFirstVolumeFallback(hostUri, parentUri, initialLocalFile, sessionDir)
+                ?: throw UnsupportedOperationException("Unsupported archive format: ${hostUri.displayPath()}")
+
+            val volumeNames = if (backend.isPotentialSplitVolume(archiveName) && parentUri != null) {
+                val siblings = runCatching { vfsManager.listLight(parentUri) }
+                    .getOrDefault(emptyList())
+                    .filter { !it.isDirectory && !it.isParentEntry }
+                    .map { it.name }
+                backend.resolveVolumeNames(archiveName, siblings)
+            } else {
+                emptyList()
             }
-            return temp to true
+
+            if (volumeNames.isEmpty()) {
+                return ResolvedArchiveHost(
+                    primaryFile = initialLocalFile,
+                    backend = backend,
+                    cleanup = { sessionDir.deleteRecursively() }
+                )
+            }
+
+            for (volName in volumeNames) {
+                val destFile = File(sessionDir, volName)
+                if (destFile.exists()) continue
+                requireNotNull(parentUri) { "Parent directory unavailable for split volume: $volName" }
+                val volUri = vfsManager.resolve(parentUri, volName)
+                copyUriToFile(volUri, destFile)
+            }
+
+            return ResolvedArchiveHost(
+                primaryFile = File(sessionDir, volumeNames.first()),
+                backend = backend,
+                cleanup = { sessionDir.deleteRecursively() }
+            )
         } catch (t: Throwable) {
-            temp.delete()
+            sessionDir.deleteRecursively()
             throw t
         }
+    }
+
+    private suspend fun findMagicBackendWithFirstVolumeFallback(
+        hostUri: VfsUri,
+        parentUri: VfsUri?,
+        localFile: File,
+        sessionDir: File
+    ): ArchiveBackend? {
+        archiveRegistry.findReadableByMagic(localFile)?.let { return it }
+
+        val archiveName = localFile.name
+        val baseName = ArchiveUtils.stripNumericVolumeSuffix(archiveName) ?: return null
+        if (parentUri == null) return null
+
+        val firstVolNode = runCatching { vfsManager.listLight(parentUri) }
+            .getOrDefault(emptyList())
+            .firstOrNull { node ->
+                !node.isDirectory &&
+                        !node.isParentEntry &&
+                        ArchiveUtils.stripNumericVolumeSuffix(node.name)
+                            ?.equals(baseName, ignoreCase = true) == true &&
+                        ArchiveUtils.parseNumericVolumeIndex(node.name) == 1
+            }
+            ?: return null
+
+        val firstLocalFile = File(sessionDir, firstVolNode.name)
+        if (!firstLocalFile.exists()) {
+            copyUriToFile(firstVolNode.uri, firstLocalFile)
+        }
+        return archiveRegistry.findReadableByMagic(firstLocalFile)
+    }
+
+    private suspend fun copyUriToFile(sourceUri: VfsUri, destFile: File): File {
+        withContext(Dispatchers.IO) {
+            vfsManager.openInputStream(sourceUri).use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output, 64 * 1024)
+                }
+            }
+        }
+        return destFile
     }
 
     private suspend fun readAllEntries(hostUri: VfsUri): List<ArchiveEntryInfo> {
@@ -125,11 +246,10 @@ class ArchiveVfsProvider(
         }
 
         val archiveName = hostUri.displayPath().substringAfterLast('/')
-        val (file, isTemp) = resolveHostFile(hostUri)
+        val resolved = resolveArchiveHost(hostUri)
         return try {
-            val backend = requireBackend(hostUri, file)
             val entries = withArchivePassword(hostUri, archiveName) { password ->
-                backend.readEntries(file, archiveName, password)
+                resolved.backend.readEntries(resolved.primaryFile, archiveName, password)
             }
             // Validate all entries before caching or returning to prevent Zip-Slip
             entries.forEach { validateEntryPath(it.path) }
@@ -143,7 +263,7 @@ class ArchiveVfsProvider(
             }
             entries
         } finally {
-            if (isTemp) file.delete()
+            resolved.cleanup()
         }
     }
 
@@ -234,24 +354,22 @@ class ArchiveVfsProvider(
     override suspend fun openInputStream(uri: VfsUri): InputStream = withContext(Dispatchers.IO) {
         val parsed = parse(uri)
         val archiveName = parsed.hostUri.displayPath().substringAfterLast('/')
-        val (file, isTemp) = resolveHostFile(parsed.hostUri)
+        val resolved = resolveArchiveHost(parsed.hostUri)
         try {
-            val backend = requireBackend(parsed.hostUri, file)
             val raw = withArchivePassword(parsed.hostUri, archiveName) { password ->
-                backend.openEntryStream(file, parsed.innerPath, password)
+                resolved.backend.openEntryStream(resolved.primaryFile, parsed.innerPath, password)
             }
-            if (!isTemp) return@withContext raw
             object : FilterInputStream(raw) {
                 override fun close() {
                     try {
                         super.close()
                     } finally {
-                        file.delete()
+                        resolved.cleanup()
                     }
                 }
             }
         } catch (t: Throwable) {
-            if (isTemp) file.delete()
+            resolved.cleanup()
             throw t
         }
     }

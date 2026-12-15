@@ -2264,9 +2264,18 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         val opener = fileOpenerRegistry.findDefaultOpener(node)
         if (opener != null) {
             openWithOpener(side, node, opener)
-        } else {
-            _uiState.update { it.copy(dialog = FileDialogState.OpenWith(side, node)) }
+            return
         }
+
+        if (node.uri.scheme == VfsUri.SCHEME_LOCAL) {
+            val magicBackend = archiveRegistry.findReadableByMagic(java.io.File(node.uri.path))
+            if (magicBackend != null) {
+                navigate(side, VfsUri.archive(node.uri))
+                return
+            }
+        }
+
+        _uiState.update { it.copy(dialog = FileDialogState.OpenWith(side, node)) }
     }
 
     fun createSymlinkToOppositePane(sourceSide: PaneSide, node: VfsNode) {

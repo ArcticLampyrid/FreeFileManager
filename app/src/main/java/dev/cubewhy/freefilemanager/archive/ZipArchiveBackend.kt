@@ -11,17 +11,24 @@ import kotlinx.coroutines.withContext
 import me.zhanghai.android.libarchive.Archive
 import me.zhanghai.android.libarchive.ArchiveEntry
 import me.zhanghai.android.libarchive.ArchiveException
+import org.apache.commons.compress.archivers.zip.UnsupportedZipFeatureException
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
 import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream
+import org.apache.commons.compress.archivers.zip.ZipSplitReadOnlySeekableByteChannel
+import org.apache.commons.compress.utils.MultiReadOnlySeekableByteChannel
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileNotFoundException
+import java.io.FileOutputStream
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
+import java.nio.channels.SeekableByteChannel
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import java.util.Locale
+import java.util.zip.ZipException
 import org.apache.commons.compress.archivers.zip.ZipFile as CommonsZipFile
 
 class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
@@ -39,8 +46,107 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
         )
     )
 
+    override fun matchFileNameScore(fileName: String): Int {
+        if (PKWARE_SPLIT_PART_REGEX.matches(fileName)) {
+            return 3
+        }
+        val candidate = ArchiveUtils.stripNumericVolumeSuffix(fileName) ?: fileName
+        return super.matchFileNameScore(candidate)
+    }
+
+    override fun isPotentialSplitVolume(fileName: String): Boolean {
+        val lower = fileName.lowercase(Locale.US)
+        return lower.endsWith(".zip") ||
+                PKWARE_SPLIT_PART_REGEX.matches(fileName) ||
+                ArchiveUtils.stripNumericVolumeSuffix(fileName) != null
+    }
+
+    override fun resolveVolumeNames(
+        targetFileName: String,
+        siblingFileNames: List<String>
+    ): List<String> {
+        // PKWARE multi-volume ZIP: <stem>.z01, <stem>.z02, ..., <stem>.zip
+        val pkwareMatch = PKWARE_SPLIT_PART_REGEX.matchEntire(targetFileName)
+        if (pkwareMatch != null) {
+            return collectPkwareSplitVolumes(pkwareMatch.groupValues[1], siblingFileNames)
+        }
+        if (targetFileName.lowercase(Locale.US).endsWith(".zip")) {
+            val stem = targetFileName.dropLast(4)
+            val hasSplitParts = siblingFileNames.any { sibling ->
+                val m = PKWARE_SPLIT_PART_REGEX.matchEntire(sibling)
+                m != null && m.groupValues[1].equals(stem, ignoreCase = true)
+            }
+            if (hasSplitParts) {
+                return collectPkwareSplitVolumes(stem, siblingFileNames)
+            }
+            return emptyList()
+        }
+
+        // Raw byte-split ZIP: <baseName>.001, <baseName>.002, ...
+        val baseName = ArchiveUtils.stripNumericVolumeSuffix(targetFileName) ?: return emptyList()
+        return ArchiveUtils.collectNumericVolumes(baseName, siblingFileNames)
+    }
+
+    private fun collectPkwareSplitVolumes(
+        stem: String,
+        siblingFileNames: List<String>
+    ): List<String> {
+        val partPattern = Regex("^${Regex.escape(stem)}\\.z(\\d{2,})$", RegexOption.IGNORE_CASE)
+        val matchedParts = siblingFileNames.mapNotNull { name ->
+            val m = partPattern.matchEntire(name) ?: return@mapNotNull null
+            val digits = m.groupValues[1]
+            val index = digits.toIntOrNull() ?: return@mapNotNull null
+            Triple(index, digits.length, name)
+        }.sortedBy { it.first }
+
+        if (matchedParts.isEmpty()) {
+            throw IOException("Missing ZIP split parts for: $stem.zip")
+        }
+
+        val padWidth = matchedParts.first().second
+        val byIndex = matchedParts.associateBy { it.first }
+        if (1 !in byIndex) {
+            throw IOException("Missing first ZIP volume: $stem.z${"1".padStart(padWidth, '0')}")
+        }
+
+        val maxIndex = matchedParts.last().first
+        val ordered = ArrayList<String>(maxIndex + 1)
+        for (idx in 1..maxIndex) {
+            val part = byIndex[idx]
+                ?: throw IOException(
+                    "Missing ZIP volume: $stem.z${idx.toString().padStart(padWidth, '0')}"
+                )
+            ordered.add(part.third)
+        }
+
+        val finalZipName = siblingFileNames.firstOrNull {
+            it.equals("$stem.zip", ignoreCase = true)
+        } ?: throw IOException("Missing final ZIP volume: $stem.zip")
+        ordered.add(finalZipName)
+        return ordered
+    }
+
+    private fun resolveLocalVolumeFiles(archiveFile: File): List<File> {
+        if (!isPotentialSplitVolume(archiveFile.name)) return listOf(archiveFile)
+        val parentDir = archiveFile.parentFile ?: return listOf(archiveFile)
+        val siblings = parentDir.listFiles()?.filter { it.isFile }?.map { it.name }.orEmpty()
+        val volumeNames = resolveVolumeNames(archiveFile.name, siblings)
+        return if (volumeNames.isEmpty()) {
+            listOf(archiveFile)
+        } else {
+            volumeNames.map { File(parentDir, it) }
+        }
+    }
+
+    private fun isPkwareSplitSet(volumeFiles: List<File>): Boolean =
+        volumeFiles.size > 1 && PKWARE_SPLIT_PART_REGEX.matches(volumeFiles.first().name)
+
     override fun canModify(archiveFile: File): Boolean {
-        return capabilities.canModifyInPlace && runCatching {
+        if (!capabilities.canModifyInPlace) return false
+        val isSplit = runCatching { resolveLocalVolumeFiles(archiveFile).size > 1 }.getOrDefault(true)
+        if (isSplit) return false
+
+        return runCatching {
             openLibArchiveForRead(archiveFile, password = null) { archive ->
                 while (true) {
                     val entry = Archive.readNextHeader(archive)
@@ -59,6 +165,11 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
         archiveName: String,
         password: String?
     ): List<ArchiveEntryInfo> = withContext(Dispatchers.IO) {
+        val volumeFiles = resolveLocalVolumeFiles(archiveFile)
+        if (volumeFiles.size > 1) {
+            return@withContext readSplitEntries(volumeFiles)
+        }
+
         val list = mutableListOf<ArchiveEntryInfo>()
         openLibArchiveForRead(archiveFile, password) { archive ->
             while (true) {
@@ -85,7 +196,131 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
         list
     }
 
+    private suspend fun readSplitEntries(volumeFiles: List<File>): List<ArchiveEntryInfo> {
+        val list = mutableListOf<ArchiveEntryInfo>()
+        openCommonsSplitZip(volumeFiles) { zipFile ->
+            val entries = zipFile.entries
+            while (entries.hasMoreElements()) {
+                currentCoroutineContext().ensureActive()
+                val entry = entries.nextElement()
+                val rawName = decodeCommonsZipEntryName(entry) ?: continue
+                val isDir = entry.isDirectory || rawName.endsWith("/")
+                val size = if (isDir) 0L else entry.size.coerceAtLeast(0L)
+                val lastModified = entry.time.coerceAtLeast(0L)
+
+                list.add(
+                    ArchiveEntryInfo(
+                        path = rawName,
+                        isDirectory = isDir,
+                        size = size,
+                        lastModified = lastModified
+                    )
+                )
+            }
+        }
+        return list
+    }
+
     override fun openEntryStream(
+        archiveFile: File,
+        innerPath: String,
+        password: String?
+    ): InputStream {
+        val volumeFiles = resolveLocalVolumeFiles(archiveFile)
+        if (volumeFiles.size > 1) {
+            return openSplitEntryStream(volumeFiles, innerPath, password)
+        }
+        return openSingleLibArchiveEntryStream(archiveFile, innerPath, password)
+    }
+
+    private fun openSplitEntryStream(
+        volumeFiles: List<File>,
+        innerPath: String,
+        password: String?
+    ): InputStream {
+        var channel: SeekableByteChannel? = null
+        var zipFile: CommonsZipFile? = null
+        try {
+            channel = openSplitZipChannel(volumeFiles)
+            zipFile = CommonsZipFile.builder().setSeekableByteChannel(channel).get()
+
+            var matchedEntry: ZipArchiveEntry? = null
+            val entries = zipFile.entries
+            while (entries.hasMoreElements()) {
+                val candidate = entries.nextElement()
+                val normalized = decodeCommonsZipEntryName(candidate)?.replace('\\', '/')?.trim('/')
+                if (normalized == innerPath) {
+                    matchedEntry = candidate
+                    break
+                }
+            }
+
+            val entry = matchedEntry ?: throw FileNotFoundException(innerPath)
+            val isEncrypted = entry.generalPurposeBit.usesEncryption()
+            if (isEncrypted && password == null) {
+                throw ArchivePasswordRequiredException(wrongPassword = false)
+            }
+
+            if (isEncrypted) {
+                // CommonsZipFile does not decrypt WinZip AES entries; for raw byte-split ZIPs,
+                // assemble a single archive file and delegate decryption to libarchive.
+                runCatching { zipFile.close() }
+                runCatching { channel.close() }
+                if (!isPkwareSplitSet(volumeFiles)) {
+                    val assembled = assembleByteSplitZipToCache(volumeFiles)
+                    return try {
+                        val delegate = openSingleLibArchiveEntryStream(assembled, innerPath, password)
+                        object : FilterInputStream(delegate) {
+                            override fun close() {
+                                try {
+                                    super.close()
+                                } finally {
+                                    runCatching { assembled.delete() }
+                                }
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        runCatching { assembled.delete() }
+                        throw t
+                    }
+                }
+                throw UnsupportedOperationException(
+                    "Encrypted entries in PKWARE .z01 multi-volume ZIPs are not supported"
+                )
+            }
+
+            val raw = try {
+                zipFile.getInputStream(entry)
+            } catch (e: UnsupportedZipFeatureException) {
+                if (e.feature == UnsupportedZipFeatureException.Feature.ENCRYPTION) {
+                    throw ArchivePasswordRequiredException(wrongPassword = password != null, cause = e)
+                }
+                throw e
+            }
+
+            val boundZip = zipFile
+            val boundChannel = channel
+            return object : FilterInputStream(raw) {
+                private var closed = false
+                override fun close() {
+                    if (closed) return
+                    closed = true
+                    try {
+                        super.close()
+                    } finally {
+                        runCatching { boundZip.close() }
+                        runCatching { boundChannel.close() }
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            runCatching { zipFile?.close() }
+            runCatching { channel?.close() }
+            throw t
+        }
+    }
+
+    private fun openSingleLibArchiveEntryStream(
         archiveFile: File,
         innerPath: String,
         password: String?
@@ -142,6 +377,63 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
             runCatching { Archive.readFree(archive) }
             runCatching { pfd.close() }
             throw t
+        }
+    }
+
+    private fun openSplitZipChannel(volumeFiles: List<File>): SeekableByteChannel {
+        return try {
+            if (isPkwareSplitSet(volumeFiles)) {
+                ZipSplitReadOnlySeekableByteChannel.forFiles(*volumeFiles.toTypedArray())
+            } else {
+                MultiReadOnlySeekableByteChannel.forFiles(*volumeFiles.toTypedArray())
+            }
+        } catch (e: ZipException) {
+            throw IOException(e.message ?: "Invalid split ZIP archive", e)
+        }
+    }
+
+    private inline fun <T> openCommonsSplitZip(
+        volumeFiles: List<File>,
+        block: (CommonsZipFile) -> T
+    ): T {
+        val channel = openSplitZipChannel(volumeFiles)
+        return try {
+            CommonsZipFile.builder().setSeekableByteChannel(channel).get().use(block)
+        } catch (e: ZipException) {
+            throw IOException(e.message ?: "Failed to read split ZIP archive", e)
+        } finally {
+            runCatching { channel.close() }
+        }
+    }
+
+    private fun assembleByteSplitZipToCache(volumeFiles: List<File>): File {
+        val tempFile = File.createTempFile("split_zip_", ".zip", cacheDir)
+        try {
+            ArchiveUtils.openMultiFileInputStream(volumeFiles).use { input ->
+                FileOutputStream(tempFile).use { output ->
+                    input.copyTo(output, WRITE_BUFFER_SIZE)
+                }
+            }
+            return tempFile
+        } catch (t: Throwable) {
+            runCatching { tempFile.delete() }
+            throw t
+        }
+    }
+
+    private fun decodeCommonsZipEntryName(entry: ZipArchiveEntry): String? {
+        val rawBytes = entry.rawName ?: return entry.name
+        if (entry.generalPurposeBit.usesUTF8ForNames()) {
+            return entry.name
+        }
+        return try {
+            StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(rawBytes))
+                .toString()
+        } catch (_: CharacterCodingException) {
+            String(rawBytes, GB18030_CHARSET)
         }
     }
 
@@ -391,6 +683,7 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
         const val READ_BLOCK_SIZE = 64L * 1024L
         const val WRITE_BUFFER_SIZE = 64 * 1024
         val GB18030_CHARSET: Charset = Charset.forName("GB18030")
+        val PKWARE_SPLIT_PART_REGEX = Regex("""^(.+)\.z(\d{2,})$""", RegexOption.IGNORE_CASE)
     }
 }
 

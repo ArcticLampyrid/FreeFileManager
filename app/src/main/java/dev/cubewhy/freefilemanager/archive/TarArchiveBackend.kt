@@ -22,7 +22,6 @@ import org.apache.commons.compress.compressors.xz.XZCompressorOutputStream
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -57,6 +56,34 @@ class TarArchiveBackend(private val cacheDir: File) : ArchiveBackend {
             defaultAlgorithm = CompressionAlgorithm.ZSTD
         )
     )
+
+    override fun matchFileNameScore(fileName: String): Int {
+        val candidate = ArchiveUtils.stripNumericVolumeSuffix(fileName) ?: fileName
+        return super.matchFileNameScore(candidate)
+    }
+
+    override fun isPotentialSplitVolume(fileName: String): Boolean =
+        ArchiveUtils.stripNumericVolumeSuffix(fileName) != null
+
+    override fun resolveVolumeNames(
+        targetFileName: String,
+        siblingFileNames: List<String>
+    ): List<String> {
+        val baseName = ArchiveUtils.stripNumericVolumeSuffix(targetFileName) ?: return emptyList()
+        return ArchiveUtils.collectNumericVolumes(baseName, siblingFileNames)
+    }
+
+    private fun resolveLocalVolumeFiles(archiveFile: File): List<File> {
+        if (!isPotentialSplitVolume(archiveFile.name)) return listOf(archiveFile)
+        val parentDir = archiveFile.parentFile ?: return listOf(archiveFile)
+        val siblings = parentDir.listFiles()?.filter { it.isFile }?.map { it.name }.orEmpty()
+        val volumeNames = resolveVolumeNames(archiveFile.name, siblings)
+        return if (volumeNames.isEmpty()) {
+            listOf(archiveFile)
+        } else {
+            volumeNames.map { File(parentDir, it) }
+        }
+    }
 
     override suspend fun readEntries(
         archiveFile: File,
@@ -207,7 +234,9 @@ class TarArchiveBackend(private val cacheDir: File) : ArchiveBackend {
     }
 
     private fun openTarStream(archiveFile: File): TarArchiveInputStream {
-        val buffered = BufferedInputStream(FileInputStream(archiveFile), 64 * 1024)
+        val volumeFiles = resolveLocalVolumeFiles(archiveFile)
+        val rawStream = ArchiveUtils.openMultiFileInputStream(volumeFiles)
+        val buffered = BufferedInputStream(rawStream, 64 * 1024)
         return try {
             buffered.mark(6)
             val magic = ByteArray(6)
@@ -230,7 +259,8 @@ class TarArchiveBackend(private val cacheDir: File) : ArchiveBackend {
     override fun matchesMagic(header: ByteArray, length: Int, file: File): Boolean {
         if (TarArchiveInputStream.matches(header, length)) return true
 
-        val buffered = BufferedInputStream(FileInputStream(file), 8 * 1024)
+        val volumeFiles = runCatching { resolveLocalVolumeFiles(file) }.getOrDefault(listOf(file))
+        val buffered = BufferedInputStream(ArchiveUtils.openMultiFileInputStream(volumeFiles), 8 * 1024)
         return try {
             val unwrapped = unwrapCompressedStream(buffered, header, length) ?: return false
             unwrapped.use { stream ->

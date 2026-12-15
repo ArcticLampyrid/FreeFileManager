@@ -11,11 +11,13 @@ import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry
 import org.apache.commons.compress.archivers.sevenz.SevenZFile
 import org.apache.commons.compress.archivers.sevenz.SevenZMethod
 import org.apache.commons.compress.archivers.sevenz.SevenZOutputFile
+import org.apache.commons.compress.utils.MultiReadOnlySeekableByteChannel
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.nio.channels.SeekableByteChannel
 
 class SevenZArchiveBackend(private val cacheDir: File) : ArchiveBackend {
     override val id: String = "7z"
@@ -38,30 +40,81 @@ class SevenZArchiveBackend(private val cacheDir: File) : ArchiveBackend {
         )
     )
 
+    override fun matchFileNameScore(fileName: String): Int {
+        val candidate = ArchiveUtils.stripNumericVolumeSuffix(fileName) ?: fileName
+        return super.matchFileNameScore(candidate)
+    }
+
+    override fun isPotentialSplitVolume(fileName: String): Boolean =
+        ArchiveUtils.stripNumericVolumeSuffix(fileName) != null
+
+    override fun resolveVolumeNames(
+        targetFileName: String,
+        siblingFileNames: List<String>
+    ): List<String> {
+        val baseName = ArchiveUtils.stripNumericVolumeSuffix(targetFileName) ?: return emptyList()
+        return ArchiveUtils.collectNumericVolumes(baseName, siblingFileNames)
+    }
+
+    private fun resolveLocalVolumeFiles(archiveFile: File): List<File> {
+        if (!isPotentialSplitVolume(archiveFile.name)) return listOf(archiveFile)
+        val parentDir = archiveFile.parentFile ?: return listOf(archiveFile)
+        val siblings = parentDir.listFiles()?.filter { it.isFile }?.map { it.name }.orEmpty()
+        val volumeNames = resolveVolumeNames(archiveFile.name, siblings)
+        return if (volumeNames.isEmpty()) {
+            listOf(archiveFile)
+        } else {
+            volumeNames.map { File(parentDir, it) }
+        }
+    }
+
     private fun openSevenZFile(archiveFile: File, password: String?): SevenZFile {
+        val volumeFiles = resolveLocalVolumeFiles(archiveFile)
+        var channel: SeekableByteChannel? = null
         return try {
-            val builder = SevenZFile.builder().setFile(archiveFile)
+            val builder = SevenZFile.builder()
+            if (volumeFiles.size > 1) {
+                channel = MultiReadOnlySeekableByteChannel.forFiles(*volumeFiles.toTypedArray())
+                builder.setSeekableByteChannel(channel)
+            } else {
+                builder.setFile(volumeFiles.first())
+            }
             if (password != null) {
                 builder.setPassword(password.toCharArray())
             }
             builder.get()
         } catch (e: PasswordRequiredException) {
+            runCatching { channel?.close() }
             throw ArchivePasswordRequiredException(wrongPassword = password != null, cause = e)
         } catch (e: IOException) {
-            if (password != null && hasEncryptedHeaders(archiveFile)) {
+            runCatching { channel?.close() }
+            if (password != null && hasEncryptedHeaders(volumeFiles)) {
                 throw ArchivePasswordRequiredException(wrongPassword = true, cause = e)
             }
             throw e
+        } catch (t: Throwable) {
+            runCatching { channel?.close() }
+            throw t
         }
     }
 
-    private fun hasEncryptedHeaders(archiveFile: File): Boolean {
+    private fun hasEncryptedHeaders(volumeFiles: List<File>): Boolean {
+        var channel: SeekableByteChannel? = null
         return try {
-            SevenZFile.builder().setFile(archiveFile).get().use { false }
+            val builder = SevenZFile.builder()
+            if (volumeFiles.size > 1) {
+                channel = MultiReadOnlySeekableByteChannel.forFiles(*volumeFiles.toTypedArray())
+                builder.setSeekableByteChannel(channel)
+            } else {
+                builder.setFile(volumeFiles.first())
+            }
+            builder.get().use { false }
         } catch (_: PasswordRequiredException) {
             true
         } catch (_: Throwable) {
             false
+        } finally {
+            runCatching { channel?.close() }
         }
     }
 

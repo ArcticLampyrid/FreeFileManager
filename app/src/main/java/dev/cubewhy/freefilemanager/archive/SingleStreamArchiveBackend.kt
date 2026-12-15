@@ -54,20 +54,50 @@ class SingleStreamArchiveBackend(
         }
     )
 
+    override fun matchFileNameScore(fileName: String): Int {
+        val candidate = ArchiveUtils.stripNumericVolumeSuffix(fileName) ?: fileName
+        return super.matchFileNameScore(candidate)
+    }
+
+    override fun isPotentialSplitVolume(fileName: String): Boolean =
+        ArchiveUtils.stripNumericVolumeSuffix(fileName) != null
+
+    override fun resolveVolumeNames(
+        targetFileName: String,
+        siblingFileNames: List<String>
+    ): List<String> {
+        val baseName = ArchiveUtils.stripNumericVolumeSuffix(targetFileName) ?: return emptyList()
+        return ArchiveUtils.collectNumericVolumes(baseName, siblingFileNames)
+    }
+
+    private fun resolveLocalVolumeFiles(archiveFile: File): List<File> {
+        if (!isPotentialSplitVolume(archiveFile.name)) return listOf(archiveFile)
+        val parentDir = archiveFile.parentFile ?: return listOf(archiveFile)
+        val siblings = parentDir.listFiles()?.filter { it.isFile }?.map { it.name }.orEmpty()
+        val volumeNames = resolveVolumeNames(archiveFile.name, siblings)
+        return if (volumeNames.isEmpty()) {
+            listOf(archiveFile)
+        } else {
+            volumeNames.map { File(parentDir, it) }
+        }
+    }
+
     override suspend fun readEntries(
         archiveFile: File,
         archiveName: String,
         password: String?
     ): List<ArchiveEntryInfo> {
+        val volumeFiles = resolveLocalVolumeFiles(archiveFile)
+        val firstVolume = volumeFiles.first()
         val innerName = stripExtension(archiveName)
-        val size = runCatching { probeUncompressedSize(archiveFile) }.getOrDefault(0L)
+        val size = runCatching { probeUncompressedSize(firstVolume) }.getOrDefault(0L)
             .coerceAtLeast(0L)
         return listOf(
             ArchiveEntryInfo(
                 path = innerName,
                 isDirectory = false,
                 size = size,
-                lastModified = archiveFile.lastModified()
+                lastModified = firstVolume.lastModified()
             )
         )
     }
@@ -77,7 +107,9 @@ class SingleStreamArchiveBackend(
         innerPath: String,
         password: String?
     ): InputStream {
-        val buffered = BufferedInputStream(FileInputStream(archiveFile), 64 * 1024)
+        val volumeFiles = resolveLocalVolumeFiles(archiveFile)
+        val rawStream = ArchiveUtils.openMultiFileInputStream(volumeFiles)
+        val buffered = BufferedInputStream(rawStream, 64 * 1024)
         return try {
             wrapInput(buffered)
         } catch (t: Throwable) {
@@ -152,11 +184,12 @@ class SingleStreamArchiveBackend(
         magicMatcher(header, length)
 
     private fun stripExtension(fileName: String): String {
-        val lower = fileName.lowercase(Locale.US)
+        val unsplitted = ArchiveUtils.stripNumericVolumeSuffix(fileName) ?: fileName
+        val lower = unsplitted.lowercase(Locale.US)
         for (ext in supportedExtensions.sortedByDescending { it.length }) {
             val suffix = ".${ext.lowercase(Locale.US)}"
             if (lower.endsWith(suffix)) {
-                val stripped = fileName.dropLast(suffix.length)
+                val stripped = unsplitted.dropLast(suffix.length)
                 if (stripped.isNotBlank()) return stripped
             }
         }

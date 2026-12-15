@@ -75,6 +75,38 @@ interface ArchiveBackend {
     val supportedExtensions: Set<String>
     val capabilities: ArchiveCapabilities
 
+    /**
+     * Returns a non-negative specificity score if [fileName] is recognized by this backend
+     * (including format-specific split volume names), or -1 if unsupported.
+     */
+    fun matchFileNameScore(fileName: String): Int {
+        val lower = fileName.lowercase(Locale.US)
+        var best = -1
+        for (ext in supportedExtensions) {
+            val suffix = ".${ext.lowercase(Locale.US)}"
+            if (lower.endsWith(suffix) && ext.length > best) {
+                best = ext.length
+            }
+        }
+        return best
+    }
+
+    /**
+     * Returns true when [fileName] may belong to a multi-volume archive set so sibling
+     * files in the same directory should be inspected.
+     */
+    fun isPotentialSplitVolume(fileName: String): Boolean = false
+
+    /**
+     * Resolves the ordered list of volume file names required to read [targetFileName]
+     * from [siblingFileNames] in the same directory (starting with the primary/first volume).
+     * Returns an empty list if [targetFileName] is a standalone single-file archive.
+     */
+    fun resolveVolumeNames(
+        targetFileName: String,
+        siblingFileNames: List<String>
+    ): List<String> = emptyList()
+
     suspend fun readEntries(
         archiveFile: File,
         archiveName: String = archiveFile.name,
@@ -191,18 +223,18 @@ class ArchiveRegistry {
     fun findById(id: String): ArchiveBackend? = backends[id]
 
     fun findReadableFor(fileNameOrPath: String): ArchiveBackend? {
-        val lower = fileNameOrPath.lowercase(Locale.US)
+        val fileName = fileNameOrPath.substringAfterLast('/').substringAfterLast('\\')
+        if (fileName.isEmpty()) return null
+
         var bestMatch: ArchiveBackend? = null
-        var bestExtLength = -1
+        var bestScore = -1
 
         for (backend in backends.values) {
             if (!backend.capabilities.canRead) continue
-            for (ext in backend.supportedExtensions) {
-                val suffix = ".${ext.lowercase(Locale.US)}"
-                if (lower.endsWith(suffix) && ext.length > bestExtLength) {
-                    bestMatch = backend
-                    bestExtLength = ext.length
-                }
+            val score = backend.matchFileNameScore(fileName)
+            if (score > bestScore) {
+                bestMatch = backend
+                bestScore = score
             }
         }
         return bestMatch
@@ -211,6 +243,24 @@ class ArchiveRegistry {
     fun findReadableFor(uri: VfsUri): ArchiveBackend? = findReadableFor(uri.path)
 
     fun findReadableByMagic(file: File): ArchiveBackend? {
+        matchFileMagic(file)?.let { return it }
+
+        // If the user opened a subsequent numeric volume (e.g., archive.002),
+        // probe the first volume (archive.001) in the same directory for magic bytes.
+        val baseName = ArchiveUtils.stripNumericVolumeSuffix(file.name) ?: return null
+        val parentDir = file.parentFile ?: return null
+        val firstVolume = parentDir.listFiles()
+            ?.firstOrNull { candidate ->
+                candidate.isFile &&
+                        ArchiveUtils.stripNumericVolumeSuffix(candidate.name)
+                            ?.equals(baseName, ignoreCase = true) == true &&
+                        ArchiveUtils.parseNumericVolumeIndex(candidate.name) == 1
+            }
+            ?: return null
+        return if (firstVolume != file) matchFileMagic(firstVolume) else null
+    }
+
+    private fun matchFileMagic(file: File): ArchiveBackend? {
         if (!file.isFile || !file.canRead()) return null
         val header = ByteArray(512)
         val length = runCatching {
@@ -535,6 +585,110 @@ internal object ArchiveUtils {
         return true
     }
 
+    fun stripNumericVolumeSuffix(fileName: String): String? {
+        val match = NUMERIC_VOLUME_REGEX.matchEntire(fileName) ?: return null
+        return match.groupValues[1].takeIf { it.isNotEmpty() }
+    }
+
+    fun parseNumericVolumeIndex(fileName: String): Int? {
+        val match = NUMERIC_VOLUME_REGEX.matchEntire(fileName) ?: return null
+        return match.groupValues[2].toIntOrNull()
+    }
+
+    /**
+     * Collects and validates a 1-based contiguous numeric split volume set
+     * (`<baseName>.001`, `<baseName>.002`, ...) from [siblingNames].
+     */
+    fun collectNumericVolumes(
+        baseName: String,
+        siblingNames: List<String>
+    ): List<String> {
+        val pattern = Regex("^${Regex.escape(baseName)}\\.(\\d{3,})$", RegexOption.IGNORE_CASE)
+        val matched = siblingNames.mapNotNull { name ->
+            val m = pattern.matchEntire(name) ?: return@mapNotNull null
+            val digits = m.groupValues[1]
+            val index = digits.toIntOrNull() ?: return@mapNotNull null
+            Triple(index, digits.length, name)
+        }.sortedBy { it.first }
+
+        if (matched.isEmpty()) {
+            throw IOException("No archive volumes found for: $baseName")
+        }
+
+        val padWidth = matched.first().second
+        val byIndex = matched.associateBy { it.first }
+        if (1 !in byIndex) {
+            throw IOException("Missing first archive volume: $baseName.${"1".padStart(padWidth, '0')}")
+        }
+
+        val maxIndex = matched.last().first
+        val ordered = ArrayList<String>(maxIndex)
+        for (idx in 1..maxIndex) {
+            val item = byIndex[idx]
+                ?: throw IOException(
+                    "Missing archive volume: $baseName.${idx.toString().padStart(padWidth, '0')}"
+                )
+            ordered.add(item.third)
+        }
+        return ordered
+    }
+
+    /**
+     * Opens a sequential [InputStream] over [files], keeping at most one file descriptor
+     * open at a time.
+     */
+    fun openMultiFileInputStream(files: List<File>): InputStream {
+        require(files.isNotEmpty()) { "At least one volume file is required" }
+        if (files.size == 1) {
+            return FileInputStream(files.first())
+        }
+        return LazyMultiFileInputStream(files)
+    }
+
+    private class LazyMultiFileInputStream(
+        private val files: List<File>
+    ) : InputStream() {
+        private var currentIndex = 0
+        private var currentStream: FileInputStream? = FileInputStream(files[0])
+        private var closed = false
+        private val singleByte = ByteArray(1)
+
+        override fun read(): Int {
+            val n = read(singleByte, 0, 1)
+            return if (n == -1) -1 else (singleByte[0].toInt() and 0xFF)
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (closed) throw IOException("Stream closed")
+            if (len == 0) return 0
+
+            while (true) {
+                val stream = currentStream ?: return -1
+                val count = stream.read(b, off, len)
+                if (count >= 0) return count
+
+                runCatching { stream.close() }
+                currentIndex++
+                currentStream = if (currentIndex < files.size) {
+                    FileInputStream(files[currentIndex])
+                } else {
+                    null
+                }
+            }
+        }
+
+        override fun available(): Int =
+            if (closed) 0 else (currentStream?.available() ?: 0)
+
+        override fun close() {
+            if (closed) return
+            closed = true
+            runCatching { currentStream?.close() }
+            currentStream = null
+        }
+    }
+
+    private val NUMERIC_VOLUME_REGEX = Regex("""^(.+)\.(\d{3,})$""")
     private val SPLIT_SUFFIX_REGEX = Regex("""\.\d{3,}$""")
     private val AUTO_RENAME_SUFFIX_REGEX = Regex("""^(.+) \((\d+)\)$""")
 }
