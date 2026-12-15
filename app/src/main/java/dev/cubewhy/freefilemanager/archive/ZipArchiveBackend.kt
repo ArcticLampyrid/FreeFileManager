@@ -40,8 +40,7 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
     )
 
     override fun canModify(archiveFile: File): Boolean {
-        if (!capabilities.canModifyInPlace) return false
-        return runCatching {
+        return capabilities.canModifyInPlace && runCatching {
             openLibArchiveForRead(archiveFile, password = null) { archive ->
                 while (true) {
                     val entry = Archive.readNextHeader(archive)
