@@ -196,10 +196,10 @@ class VfsManager {
         val targetUri = provider.resolve(parentUri, resolvedName)
         if (targetUri == source.uri) return@withContext source.uri
 
-        val targetExists = provider.exists(targetUri)
-        val targetIsDir = targetExists && (stat(targetUri)?.isDirectory == true)
+        val sourceIsRealDir = source.isDirectory && !source.isSymlink
+        val targetExists = assertCompatibleOverwrite(sourceIsRealDir, targetUri, resolvedName)
 
-        if (!((source.isDirectory && !source.isSymlink) && targetIsDir)) {
+        if (!sourceIsRealDir) {
             if (targetExists) {
                 provider.delete(targetUri)
             }
@@ -207,6 +207,9 @@ class VfsManager {
                 onProgress(resolvedName, source.size.coerceAtLeast(1L))
                 return@withContext targetUri
             }
+        } else if (!targetExists && provider.moveDirect(source.uri, parentUri, resolvedName)) {
+            onProgress(resolvedName, source.size.coerceAtLeast(1L))
+            return@withContext targetUri
         }
 
         if (source.isSymlink) {
@@ -216,8 +219,7 @@ class VfsManager {
         }
 
         if (source.isDirectory) {
-            val destDir =
-                if (targetExists) targetUri else provider.createDirectory(parentUri, resolvedName)
+            val destDir = if (targetExists) targetUri else provider.createDirectory(parentUri, resolvedName)
             val children = list(source.uri).filterNot { it.isParentEntry }
             for (child in children) {
                 moveWithProgress(child, destDir, conflictSession, onProgress)
@@ -370,7 +372,8 @@ class VfsManager {
             return@withContext
         }
 
-        val targetExists = targetProvider.exists(targetUri)
+        val sourceIsRealDir = source.isDirectory && !source.isSymlink
+        val targetExists = assertCompatibleOverwrite(sourceIsRealDir, targetUri, resolvedName)
         if (source.uri.scheme == targetDir.scheme) {
             val targetDirKey = canonicalLocation(targetDir, followFinalSymlink = true)
             val isDescendantCopy = source.isDirectory && isSameOrDescendant(sourceKey, targetDirKey)
@@ -387,17 +390,32 @@ class VfsManager {
             // Snapshot the source tree before creating destDir so copying into a
             // descendant can never observe newly created entries.
             val childrenSnapshot = snapshotChildren(source.uri)
-            val destDir = if (targetExists) {
-                targetUri
-            } else {
-                targetProvider.createDirectory(targetDir, resolvedName)
-            }
+            val destDir = if (targetExists) targetUri else targetProvider.createDirectory(targetDir, resolvedName)
             for (child in childrenSnapshot) {
                 executeCopyPlan(child, destDir, conflictSession, onProgress)
             }
         } else {
             streamCopyFile(source.uri, targetProvider, targetUri, resolvedName, onProgress)
         }
+    }
+
+    private suspend fun assertCompatibleOverwrite(
+        sourceIsRealDir: Boolean,
+        targetUri: VfsUri,
+        resolvedName: String
+    ): Boolean {
+        val existing = stat(targetUri) ?: return false
+        val targetIsRealDir = existing.isDirectory && !existing.isSymlink
+        if (sourceIsRealDir != targetIsRealDir) {
+            throw java.io.IOException(
+                if (targetIsRealDir) {
+                    "Cannot overwrite directory with file: $resolvedName"
+                } else {
+                    "Cannot overwrite file with directory: $resolvedName"
+                }
+            )
+        }
+        return true
     }
 
     private suspend fun executeCopyPlan(
@@ -420,6 +438,9 @@ class VfsManager {
             return
         }
 
+        val sourceIsRealDir = source.isDirectory && !source.isSymlink
+        val targetExists = assertCompatibleOverwrite(sourceIsRealDir, targetUri, resolvedName)
+
         if (source.isSymlink) {
             copySymlink(source, targetDir, targetProvider, resolvedName, onProgress)
             return
@@ -427,7 +448,6 @@ class VfsManager {
 
         when (plan) {
             is CopyPlanNode.Directory -> {
-                val targetExists = targetProvider.exists(targetUri)
                 val destDir = if (targetExists) {
                     targetUri
                 } else {
@@ -483,8 +503,10 @@ class VfsManager {
             return@withContext
         }
 
-        val targetExists = targetProvider.exists(targetUri)
-        if (source.uri.scheme == targetDir.scheme && !((source.isDirectory && !source.isSymlink) && targetExists)) {
+        val sourceIsRealDir = source.isDirectory && !source.isSymlink
+        val targetExists = assertCompatibleOverwrite(sourceIsRealDir, targetUri, resolvedName)
+
+        if (source.uri.scheme == targetDir.scheme && !(sourceIsRealDir && targetExists)) {
             if (targetExists) {
                 targetProvider.delete(targetUri)
             }
@@ -501,10 +523,7 @@ class VfsManager {
         }
 
         if (source.isDirectory) {
-            val destDir = if (targetExists) targetUri else targetProvider.createDirectory(
-                targetDir,
-                resolvedName
-            )
+            val destDir = if (targetExists) targetUri else targetProvider.createDirectory(targetDir, resolvedName)
             val children = list(source.uri).filterNot { it.isParentEntry }
             for (child in children) {
                 moveWithProgress(child, destDir, conflictSession, onProgress)

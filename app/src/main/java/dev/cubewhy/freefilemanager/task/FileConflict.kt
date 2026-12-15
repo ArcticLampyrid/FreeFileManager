@@ -24,7 +24,16 @@ data class ConflictPrompt(
     val suggestedAutoRename: String,
     val contentDiffersNote: Boolean = false,
     internal val deferred: CompletableDeferred<ConflictDecision>
-)
+) {
+    val isDirConflict: Boolean
+        get() = source.isRealDirectory && destination.isRealDirectory
+
+    val isTypeMismatch: Boolean
+        get() = source.isRealDirectory != destination.isRealDirectory
+}
+
+private val VfsNode.isRealDirectory: Boolean
+    get() = isDirectory && !isSymlink
 
 sealed interface ResolvedConflict {
     data object Skip : ResolvedConflict
@@ -41,7 +50,10 @@ class ConflictSession {
         suggestedAutoRename: String,
         isIdentical: suspend () -> Boolean
     ): ResolvedConflict {
-        var pendingPolicy = batchPolicy
+        val isTypeMismatch = source.isRealDirectory != destination.isRealDirectory
+        var pendingPolicy = batchPolicy?.takeUnless { action ->
+            isTypeMismatch && !action.isAllowedOnTypeMismatch()
+        }
         var contentDiffersNote = false
 
         while (true) {
@@ -54,6 +66,11 @@ class ConflictSession {
                     suggestedAutoRename = suggestedAutoRename,
                     contentDiffersNote = contentDiffersNote
                 )
+            }
+
+            if (isTypeMismatch && !decision.action.isAllowedOnTypeMismatch()) {
+                pendingPolicy = null
+                continue
             }
 
             if (decision.applyToAll && decision.action != ConflictAction.CUSTOM_RENAME) {
@@ -87,5 +104,14 @@ class ConflictSession {
                 }
             }
         }
+    }
+
+    private fun ConflictAction.isAllowedOnTypeMismatch(): Boolean = when (this) {
+        ConflictAction.SKIP,
+        ConflictAction.AUTO_RENAME,
+        ConflictAction.CUSTOM_RENAME -> true
+        ConflictAction.OVERWRITE,
+        ConflictAction.KEEP_NEWER,
+        ConflictAction.SKIP_IF_IDENTICAL -> false
     }
 }

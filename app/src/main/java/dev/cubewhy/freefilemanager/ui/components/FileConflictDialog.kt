@@ -44,7 +44,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FileConflictDialog(
     prompt: ConflictPrompt,
@@ -53,7 +52,8 @@ fun FileConflictDialog(
 ) {
     var applyToAll by remember(prompt) { mutableStateOf(false) }
     var customName by remember(prompt) { mutableStateOf(prompt.suggestedAutoRename) }
-    val isDirConflict = prompt.source.isDirectory && prompt.destination.isDirectory
+    val isDirConflict = prompt.isDirConflict
+    val isTypeMismatch = prompt.isTypeMismatch
 
     AlertDialog(
         onDismissRequest = {},
@@ -80,6 +80,23 @@ fun FileConflictDialog(
                     ) {
                         Text(
                             text = stringResource(R.string.conflict_content_differs),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                }
+
+                if (isTypeMismatch) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.conflict_type_mismatch),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.padding(8.dp)
@@ -142,16 +159,18 @@ fun FileConflictDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    FilledTonalButton(
-                        onClick = {
-                            onDecision(ConflictDecision(ConflictAction.OVERWRITE, applyToAll))
-                        }
-                    ) {
-                        Text(
-                            stringResource(
-                                if (isDirConflict) R.string.conflict_merge else R.string.conflict_overwrite
+                    if (!isTypeMismatch) {
+                        FilledTonalButton(
+                            onClick = {
+                                onDecision(ConflictDecision(ConflictAction.OVERWRITE, applyToAll))
+                            }
+                        ) {
+                            Text(
+                                stringResource(
+                                    if (isDirConflict) R.string.conflict_merge else R.string.conflict_overwrite
+                                )
                             )
-                        )
+                        }
                     }
                     OutlinedButton(
                         onClick = {
@@ -167,7 +186,7 @@ fun FileConflictDialog(
                     ) {
                         Text(stringResource(R.string.conflict_auto_rename, prompt.suggestedAutoRename))
                     }
-                    if (!isDirConflict) {
+                    if (!isDirConflict && !isTypeMismatch) {
                         OutlinedButton(
                             onClick = {
                                 onDecision(ConflictDecision(ConflictAction.KEEP_NEWER, applyToAll))
