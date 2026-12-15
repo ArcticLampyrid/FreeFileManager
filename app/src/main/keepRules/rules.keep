@@ -51,6 +51,11 @@
 -keep class org.apache.commons.net.** { *; }
 -dontwarn org.apache.commons.net.**
 
+# MBassador creates the default handler invocation through Class.getConstructor().
+-keepclassmembers,allowobfuscation class net.engio.mbassy.dispatch.ReflectiveHandlerInvocation {
+    public <init>(net.engio.mbassy.subscription.SubscriptionContext);
+}
+
 # MBassador expression language (not available on Android)
 -dontwarn javax.el.**
 -dontwarn net.engio.mbassy.dispatch.el.**
