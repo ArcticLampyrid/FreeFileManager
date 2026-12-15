@@ -51,6 +51,9 @@ interface VfsProvider {
         throw UnsupportedOperationException("Symbolic links are not supported on this filesystem")
     }
 
+    suspend fun canonicalLocation(uri: VfsUri, followFinalSymlink: Boolean = true): String =
+        uri.toUriString().trimEnd('/')
+
     suspend fun calculateRemoteChecksum(
         uri: VfsUri,
         algorithm: ChecksumAlgorithm
@@ -305,7 +308,9 @@ class VfsManager {
             return@withContext targetA != null && targetA == targetB
         }
         if (a.isDirectory || b.isDirectory) return@withContext false
-        if (a.uri == b.uri) return@withContext true
+        if (canonicalLocation(a.uri, followFinalSymlink = false) ==
+            canonicalLocation(b.uri, followFinalSymlink = false)
+        ) return@withContext true
         if (a.size != b.size) return@withContext false
 
         val bufA = ByteArray(64 * 1024)
@@ -353,7 +358,9 @@ class VfsManager {
             resolveTargetName(source, targetDir, conflictSession) ?: return@withContext
         val targetUri = targetProvider.resolve(targetDir, resolvedName)
 
-        if (source.uri == targetUri) {
+        val sourceKey = canonicalLocation(source.uri, followFinalSymlink = !source.isSymlink)
+        val targetKey = canonicalLocation(targetUri, followFinalSymlink = false)
+        if (sourceKey == targetKey) {
             onProgress(resolvedName, source.size.coerceAtLeast(0L))
             return@withContext
         }
@@ -365,7 +372,9 @@ class VfsManager {
 
         val targetExists = targetProvider.exists(targetUri)
         if (source.uri.scheme == targetDir.scheme) {
-            val canServerCopy = !source.isDirectory || !targetExists
+            val targetDirKey = canonicalLocation(targetDir, followFinalSymlink = true)
+            val isDescendantCopy = source.isDirectory && isSameOrDescendant(sourceKey, targetDirKey)
+            val canServerCopy = !isDescendantCopy && (!source.isDirectory || !targetExists)
             if (canServerCopy &&
                 targetProvider.copyDirect(source.uri, targetDir, resolvedName, source.isDirectory)
             ) {
@@ -375,26 +384,68 @@ class VfsManager {
         }
 
         if (source.isDirectory) {
-            val destDir = if (targetExists) targetUri else targetProvider.createDirectory(
-                targetDir,
-                resolvedName
-            )
-            val children = list(source.uri).filterNot { it.isParentEntry }
-            for (child in children) {
-                copyWithProgress(child, destDir, conflictSession, onProgress)
+            // Snapshot the source tree before creating destDir so copying into a
+            // descendant can never observe newly created entries.
+            val childrenSnapshot = snapshotChildren(source.uri)
+            val destDir = if (targetExists) {
+                targetUri
+            } else {
+                targetProvider.createDirectory(targetDir, resolvedName)
+            }
+            for (child in childrenSnapshot) {
+                executeCopyPlan(child, destDir, conflictSession, onProgress)
             }
         } else {
-            val buffer = ByteArray(64 * 1024)
-            openInputStream(source.uri).use { input ->
-                targetProvider.openOutputStream(targetUri).use { output ->
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        onProgress(resolvedName, read.toLong())
-                    }
+            streamCopyFile(source.uri, targetProvider, targetUri, resolvedName, onProgress)
+        }
+    }
+
+    private suspend fun executeCopyPlan(
+        plan: CopyPlanNode,
+        targetDir: VfsUri,
+        conflictSession: ConflictSession,
+        onProgress: (currentName: String, bytesDelta: Long) -> Unit
+    ) {
+        currentCoroutineContext().ensureActive()
+        val source = plan.node
+        val targetProvider = providerFor(targetDir)
+        val resolvedName =
+            resolveTargetName(source, targetDir, conflictSession) ?: return
+        val targetUri = targetProvider.resolve(targetDir, resolvedName)
+
+        val sourceKey = canonicalLocation(source.uri, followFinalSymlink = !source.isSymlink)
+        val targetKey = canonicalLocation(targetUri, followFinalSymlink = false)
+        if (sourceKey == targetKey) {
+            onProgress(resolvedName, source.size.coerceAtLeast(0L))
+            return
+        }
+
+        if (source.isSymlink) {
+            copySymlink(source, targetDir, targetProvider, resolvedName, onProgress)
+            return
+        }
+
+        when (plan) {
+            is CopyPlanNode.Directory -> {
+                val targetExists = targetProvider.exists(targetUri)
+                val destDir = if (targetExists) {
+                    targetUri
+                } else {
+                    targetProvider.createDirectory(targetDir, resolvedName)
                 }
+                for (child in plan.children) {
+                    executeCopyPlan(child, destDir, conflictSession, onProgress)
+                }
+            }
+
+            is CopyPlanNode.Leaf -> {
+                if (source.uri.scheme == targetDir.scheme &&
+                    targetProvider.copyDirect(source.uri, targetDir, resolvedName, recursive = false)
+                ) {
+                    onProgress(resolvedName, source.size.coerceAtLeast(1L))
+                    return
+                }
+                streamCopyFile(source.uri, targetProvider, targetUri, resolvedName, onProgress)
             }
         }
     }
@@ -412,8 +463,14 @@ class VfsManager {
             throw UnsupportedOperationException("Filesystem is read-only")
         }
 
+        val sourceKey = canonicalLocation(source.uri, followFinalSymlink = !source.isSymlink)
+        val targetDirKey = canonicalLocation(targetDir, followFinalSymlink = true)
+        if (source.isDirectory && !source.isSymlink && isSameOrDescendant(sourceKey, targetDirKey)) {
+            throw java.io.IOException("Cannot move a directory into itself: ${source.name}")
+        }
+
         val initialTargetUri = targetProvider.resolve(targetDir, source.name)
-        if (source.uri == initialTargetUri) {
+        if (sourceKey == canonicalLocation(initialTargetUri, followFinalSymlink = false)) {
             onProgress(source.name, source.size.coerceAtLeast(0L))
             return@withContext
         }
@@ -421,7 +478,7 @@ class VfsManager {
         val resolvedName =
             resolveTargetName(source, targetDir, conflictSession) ?: return@withContext
         val targetUri = targetProvider.resolve(targetDir, resolvedName)
-        if (source.uri == targetUri) {
+        if (sourceKey == canonicalLocation(targetUri, followFinalSymlink = false)) {
             onProgress(resolvedName, source.size.coerceAtLeast(0L))
             return@withContext
         }
@@ -456,18 +513,7 @@ class VfsManager {
                 delete(source.uri)
             }
         } else {
-            val buffer = ByteArray(64 * 1024)
-            openInputStream(source.uri).use { input ->
-                targetProvider.openOutputStream(targetUri).use { output ->
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        onProgress(resolvedName, read.toLong())
-                    }
-                }
-            }
+            streamCopyFile(source.uri, targetProvider, targetUri, resolvedName, onProgress)
             delete(source.uri)
         }
     }
@@ -480,7 +526,9 @@ class VfsManager {
         onProgress: (currentName: String, bytesDelta: Long) -> Unit
     ) {
         val targetUri = targetProvider.resolve(targetDir, resolvedName)
-        if (source.uri == targetUri) {
+        if (canonicalLocation(source.uri, followFinalSymlink = false) ==
+            canonicalLocation(targetUri, followFinalSymlink = false)
+        ) {
             onProgress(resolvedName, 1L)
             return
         }
@@ -588,6 +636,64 @@ class VfsManager {
             }
 
             else -> null
+        }
+    }
+
+    suspend fun canonicalLocation(uri: VfsUri, followFinalSymlink: Boolean = true): String =
+        providerFor(uri).canonicalLocation(uri, followFinalSymlink)
+
+    private fun isSameOrDescendant(ancestorKey: String, candidateKey: String): Boolean {
+        if (ancestorKey == candidateKey) return true
+        val prefix = if (ancestorKey.endsWith("/")) ancestorKey else "$ancestorKey/"
+        return candidateKey.startsWith(prefix)
+    }
+
+    private sealed interface CopyPlanNode {
+        val node: VfsNode
+
+        data class Leaf(override val node: VfsNode) : CopyPlanNode
+        data class Directory(
+            override val node: VfsNode,
+            val children: List<CopyPlanNode>
+        ) : CopyPlanNode
+    }
+
+    private suspend fun snapshotTree(node: VfsNode): CopyPlanNode {
+        currentCoroutineContext().ensureActive()
+        if (!node.isDirectory || node.isSymlink) {
+            return CopyPlanNode.Leaf(node)
+        }
+        val children = list(node.uri)
+            .filterNot { it.isParentEntry }
+            .map { snapshotTree(it) }
+        return CopyPlanNode.Directory(node, children)
+    }
+
+    private suspend fun snapshotChildren(dirUri: VfsUri): List<CopyPlanNode> {
+        currentCoroutineContext().ensureActive()
+        return list(dirUri)
+            .filterNot { it.isParentEntry }
+            .map { snapshotTree(it) }
+    }
+
+    private suspend fun streamCopyFile(
+        sourceUri: VfsUri,
+        targetProvider: VfsProvider,
+        targetUri: VfsUri,
+        displayName: String,
+        onProgress: (currentName: String, bytesDelta: Long) -> Unit
+    ) {
+        val buffer = ByteArray(64 * 1024)
+        openInputStream(sourceUri).use { input ->
+            targetProvider.openOutputStream(targetUri).use { output ->
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = input.read(buffer)
+                    if (read == -1) break
+                    output.write(buffer, 0, read)
+                    onProgress(displayName, read.toLong())
+                }
+            }
         }
     }
 

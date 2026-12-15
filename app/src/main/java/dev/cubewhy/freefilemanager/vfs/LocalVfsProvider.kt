@@ -133,4 +133,29 @@ class LocalVfsProvider(
         backend.createSymlink(targetPath, linkUri.path)
         return linkUri
     }
+
+    override suspend fun canonicalLocation(uri: VfsUri, followFinalSymlink: Boolean): String =
+        canonicalLocationForPath(uri.path, followFinalSymlink)
+
+    companion object {
+        fun canonicalLocationForPath(
+            rawPath: String,
+            followFinalSymlink: Boolean = true
+        ): String {
+            val resolved = resolveCanonicalPath(rawPath, followFinalSymlink)
+            val trimmed = if (resolved.length > 1) resolved.trimEnd('/') else resolved
+            return "${VfsUri.SCHEME_LOCAL}:$trimmed"
+        }
+
+        private fun resolveCanonicalPath(rawPath: String, followFinalSymlink: Boolean): String {
+            val file = File(rawPath)
+            if (followFinalSymlink) {
+                return runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+            }
+            val parent = file.parentFile ?: return "/"
+            val canonicalParent =
+                runCatching { parent.canonicalPath }.getOrElse { parent.absolutePath }
+            return if (canonicalParent == "/") "/${file.name}" else "$canonicalParent/${file.name}"
+        }
+    }
 }
