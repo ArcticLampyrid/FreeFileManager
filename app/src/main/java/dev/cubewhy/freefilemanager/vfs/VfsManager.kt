@@ -186,63 +186,13 @@ class VfsManager {
             return@withContext targetUri
         }
 
-        val resolvedName = resolveTargetName(
+        moveWithProgress(
             source = source,
             targetDir = parentUri,
             conflictSession = conflictSession,
-            initialName = trimmed
-        ) ?: return@withContext null
-
-        val targetUri = provider.resolve(parentUri, resolvedName)
-        if (targetUri == source.uri) return@withContext source.uri
-
-        val sourceIsRealDir = source.isDirectory && !source.isSymlink
-        val targetExists = assertCompatibleOverwrite(sourceIsRealDir, targetUri, resolvedName)
-
-        if (!sourceIsRealDir) {
-            if (targetExists) {
-                provider.delete(targetUri)
-            }
-            if (provider.moveDirect(source.uri, parentUri, resolvedName)) {
-                onProgress(resolvedName, source.size.coerceAtLeast(1L))
-                return@withContext targetUri
-            }
-        } else if (!targetExists && provider.moveDirect(source.uri, parentUri, resolvedName)) {
-            onProgress(resolvedName, source.size.coerceAtLeast(1L))
-            return@withContext targetUri
-        }
-
-        if (source.isSymlink) {
-            copySymlink(source, parentUri, provider, resolvedName, onProgress)
-            delete(source.uri)
-            return@withContext targetUri
-        }
-
-        if (source.isDirectory) {
-            val destDir = if (targetExists) targetUri else provider.createDirectory(parentUri, resolvedName)
-            val children = list(source.uri).filterNot { it.isParentEntry }
-            for (child in children) {
-                moveWithProgress(child, destDir, conflictSession, onProgress)
-            }
-            if (list(source.uri).none { !it.isParentEntry }) {
-                delete(source.uri)
-            }
-        } else {
-            val buffer = ByteArray(64 * 1024)
-            openInputStream(source.uri).use { input ->
-                provider.openOutputStream(targetUri).use { output ->
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        onProgress(resolvedName, read.toLong())
-                    }
-                }
-            }
-            delete(source.uri)
-        }
-        targetUri
+            targetName = trimmed,
+            onProgress = onProgress
+        )
     }
 
     suspend fun calculateTotalBytes(nodes: List<VfsNode>): Long = withContext(Dispatchers.IO) {
@@ -474,8 +424,9 @@ class VfsManager {
         source: VfsNode,
         targetDir: VfsUri,
         conflictSession: ConflictSession,
+        targetName: String = source.name,
         onProgress: (currentName: String, bytesDelta: Long) -> Unit
-    ): Unit = withContext(Dispatchers.IO) {
+    ): VfsUri? = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
         val sourceProvider = providerFor(source.uri)
         val targetProvider = providerFor(targetDir)
@@ -489,18 +440,23 @@ class VfsManager {
             throw java.io.IOException("Cannot move a directory into itself: ${source.name}")
         }
 
-        val initialTargetUri = targetProvider.resolve(targetDir, source.name)
+        val initialTargetUri = targetProvider.resolve(targetDir, targetName)
         if (sourceKey == canonicalLocation(initialTargetUri, followFinalSymlink = false)) {
-            onProgress(source.name, source.size.coerceAtLeast(0L))
-            return@withContext
+            onProgress(targetName, source.size.coerceAtLeast(0L))
+            return@withContext source.uri
         }
 
-        val resolvedName =
-            resolveTargetName(source, targetDir, conflictSession) ?: return@withContext
+        val resolvedName = resolveTargetName(
+            source = source,
+            targetDir = targetDir,
+            conflictSession = conflictSession,
+            initialName = targetName
+        ) ?: return@withContext null
+
         val targetUri = targetProvider.resolve(targetDir, resolvedName)
         if (sourceKey == canonicalLocation(targetUri, followFinalSymlink = false)) {
             onProgress(resolvedName, source.size.coerceAtLeast(0L))
-            return@withContext
+            return@withContext source.uri
         }
 
         val sourceIsRealDir = source.isDirectory && !source.isSymlink
@@ -512,21 +468,25 @@ class VfsManager {
             }
             if (sourceProvider.moveDirect(source.uri, targetDir, resolvedName)) {
                 onProgress(resolvedName, source.size.coerceAtLeast(1L))
-                return@withContext
+                return@withContext targetUri
             }
         }
 
         if (source.isSymlink) {
             copySymlink(source, targetDir, targetProvider, resolvedName, onProgress)
             delete(source.uri)
-            return@withContext
+            return@withContext targetUri
         }
 
         if (source.isDirectory) {
-            val destDir = if (targetExists) targetUri else targetProvider.createDirectory(targetDir, resolvedName)
+            val destDir = if (targetExists) {
+                targetUri
+            } else {
+                targetProvider.createDirectory(targetDir, resolvedName)
+            }
             val children = list(source.uri).filterNot { it.isParentEntry }
             for (child in children) {
-                moveWithProgress(child, destDir, conflictSession, onProgress)
+                moveWithProgress(child, destDir, conflictSession, onProgress = onProgress)
             }
             if (list(source.uri).none { !it.isParentEntry }) {
                 delete(source.uri)
@@ -535,6 +495,7 @@ class VfsManager {
             streamCopyFile(source.uri, targetProvider, targetUri, resolvedName, onProgress)
             delete(source.uri)
         }
+        targetUri
     }
 
     private suspend fun copySymlink(
