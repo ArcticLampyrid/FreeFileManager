@@ -27,8 +27,8 @@ android {
         applicationId = "dev.cubewhy.freefilemanager"
         minSdk = 24
         targetSdk = 37
-        versionCode = 15
-        versionName = "1.7.3"
+        versionCode = 16
+        versionName = "1.8.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
