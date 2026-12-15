@@ -187,12 +187,19 @@ fun FileConflictDialog(
                         Text(stringResource(R.string.conflict_auto_rename, prompt.suggestedAutoRename))
                     }
                     if (!isDirConflict && !isTypeMismatch) {
-                        OutlinedButton(
-                            onClick = {
-                                onDecision(ConflictDecision(ConflictAction.KEEP_NEWER, applyToAll))
+                        if (prompt.allowKeepNewer) {
+                            OutlinedButton(
+                                onClick = {
+                                    onDecision(
+                                        ConflictDecision(
+                                            ConflictAction.KEEP_NEWER,
+                                            applyToAll
+                                        )
+                                    )
+                                }
+                            ) {
+                                Text(stringResource(R.string.conflict_keep_newer))
                             }
-                        ) {
-                            Text(stringResource(R.string.conflict_keep_newer))
                         }
                         if (prompt.allowSkipIfIdentical) {
                             OutlinedButton(

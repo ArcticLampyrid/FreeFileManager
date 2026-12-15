@@ -414,6 +414,7 @@ internal object ArchiveUtils {
                     destination = existingNode,
                     suggestedAutoRename = suggested,
                     allowSkipIfIdentical = false,
+                    allowKeepNewer = false,
                     isIdentical = { false }
                 )
             ) {

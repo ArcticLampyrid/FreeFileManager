@@ -24,6 +24,7 @@ data class ConflictPrompt(
     val suggestedAutoRename: String,
     val contentDiffersNote: Boolean = false,
     val allowSkipIfIdentical: Boolean = true,
+    val allowKeepNewer: Boolean = true,
     internal val deferred: CompletableDeferred<ConflictDecision>
 ) {
     val isDirConflict: Boolean
@@ -50,13 +51,19 @@ class ConflictSession {
         destination: VfsNode,
         suggestedAutoRename: String,
         allowSkipIfIdentical: Boolean = true,
+        allowKeepNewer: Boolean = true,
         isIdentical: suspend () -> Boolean
     ): ResolvedConflict {
         val isTypeMismatch = source.isRealDirectory != destination.isRealDirectory
-        var pendingPolicy = batchPolicy?.takeUnless { action ->
-            (isTypeMismatch && !action.isAllowedOnTypeMismatch()) ||
-                    (!allowSkipIfIdentical && action == ConflictAction.SKIP_IF_IDENTICAL)
-        }
+
+        fun ConflictAction.isAllowed(): Boolean =
+            !(isTypeMismatch && !isAllowedOnTypeMismatch()) && when (this) {
+                ConflictAction.SKIP_IF_IDENTICAL -> allowSkipIfIdentical
+                ConflictAction.KEEP_NEWER -> allowKeepNewer
+                else -> true
+            }
+
+        var pendingPolicy = batchPolicy?.takeIf { it.isAllowed() }
         var contentDiffersNote = false
 
         while (true) {
@@ -68,13 +75,12 @@ class ConflictSession {
                     destination = destination,
                     suggestedAutoRename = suggestedAutoRename,
                     contentDiffersNote = contentDiffersNote,
-                    allowSkipIfIdentical = allowSkipIfIdentical
+                    allowSkipIfIdentical = allowSkipIfIdentical,
+                    allowKeepNewer = allowKeepNewer
                 )
             }
 
-            if ((isTypeMismatch && !decision.action.isAllowedOnTypeMismatch()) ||
-                (!allowSkipIfIdentical && decision.action == ConflictAction.SKIP_IF_IDENTICAL)
-            ) {
+            if (!decision.action.isAllowed()) {
                 pendingPolicy = null
                 continue
             }
