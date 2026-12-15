@@ -2579,10 +2579,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             val beforeSnapshot = runCatching {
                 vfsManager.list(destUri).associate { it.uri to (it.size to it.lastModified) }
             }.getOrDefault(emptyMap())
+            val conflictSession = dev.cubewhy.freefilemanager.task.ConflictSession()
             val totalBytes = vfsManager.calculateTotalBytes(targets)
             var doneBytes = 0L
             for ((index, node) in targets.withIndex()) {
-                vfsManager.copyWithProgress(node, destUri) { name, delta ->
+                vfsManager.copyWithProgress(node, destUri, conflictSession) { name, delta ->
                     doneBytes += delta
                     report(
                         OperationProgress(
@@ -2639,10 +2640,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             val beforeSnapshot = runCatching {
                 vfsManager.list(destUri).associate { it.uri to (it.size to it.lastModified) }
             }.getOrDefault(emptyMap())
+            val conflictSession = dev.cubewhy.freefilemanager.task.ConflictSession()
             val totalBytes = vfsManager.calculateTotalBytes(targets)
             var doneBytes = 0L
             for ((index, node) in targets.withIndex()) {
-                vfsManager.moveWithProgress(node, destUri) { name, delta ->
+                vfsManager.moveWithProgress(node, destUri, conflictSession) { name, delta ->
                     doneBytes += delta
                     report(
                         OperationProgress(
