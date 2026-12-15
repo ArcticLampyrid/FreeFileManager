@@ -504,7 +504,7 @@ class WebDavServerEngine(
         }
 
         val dstRootLocation = guard.canonicalizeUri(dstUri)
-        if (!isMove && srcNode.isDirectory) {
+        if (srcNode.isDirectory) {
             val validTree = runCatching {
                 validateCopySourceTree(srcNode, dstRootLocation, mutableSetOf())
             }.getOrDefault(false)
