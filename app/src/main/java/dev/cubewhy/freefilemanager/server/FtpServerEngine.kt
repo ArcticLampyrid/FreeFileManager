@@ -14,14 +14,12 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
 import java.io.BufferedWriter
-import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.net.URI
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -37,12 +35,6 @@ class FtpServerEngine(
         OVERLAPPING_PATH,
         FAILED
     }
-
-    private data class CanonicalLocation(
-        val namespace: String,
-        val authority: String,
-        val path: String
-    )
 
     private val guard = ServerPathGuard(vfsManager, config)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -480,7 +472,7 @@ class FtpServerEngine(
                                     reply(550, "Permission denied")
                                     continue
                                 }
-                                val target = normalizeCanonicalVirtualPath(
+                                val target = guard.normalizeCanonicalVirtualPath(
                                     guard.normalizeVirtualPath(cwd, arg)
                                 )
                                 val uri = guard.toVfsUri(target)
@@ -509,8 +501,8 @@ class FtpServerEngine(
                                     reply(503, "Use RNFR first")
                                     continue
                                 }
-                                val normalizedFrom = normalizeCanonicalVirtualPath(fromVirtual)
-                                val normalizedTo = normalizeCanonicalVirtualPath(
+                                val normalizedFrom = guard.normalizeCanonicalVirtualPath(fromVirtual)
+                                val normalizedTo = guard.normalizeCanonicalVirtualPath(
                                     guard.normalizeVirtualPath(cwd, arg)
                                 )
                                 val srcUri = guard.toVfsUri(normalizedFrom)
@@ -520,11 +512,11 @@ class FtpServerEngine(
                                     reply(550, "Invalid path")
                                     continue
                                 }
-                                if (isSameCanonicalLocation(normalizedFrom, normalizedTo, srcUri, dstUri)) {
+                                if (guard.isSameCanonicalLocation(normalizedFrom, normalizedTo, srcUri, dstUri)) {
                                     reply(250, "Rename successful")
                                     continue
                                 }
-                                if (pathsOverlap(normalizedFrom, normalizedTo) || urisOverlap(srcUri, dstUri)) {
+                                if (guard.pathsOverlap(normalizedFrom, normalizedTo) || guard.urisOverlap(srcUri, dstUri)) {
                                     reply(550, "Cannot move between overlapping paths")
                                     continue
                                 }
@@ -584,7 +576,7 @@ class FtpServerEngine(
                                             reply(501, "Syntax error in parameters")
                                             continue
                                         }
-                                        val target = normalizeCanonicalVirtualPath(
+                                        val target = guard.normalizeCanonicalVirtualPath(
                                             guard.normalizeVirtualPath(cwd, subArg)
                                         )
                                         val uri = guard.toVfsUri(target)
@@ -613,8 +605,8 @@ class FtpServerEngine(
                                             reply(501, "Syntax error in parameters")
                                             continue
                                         }
-                                        val normalizedFrom = normalizeCanonicalVirtualPath(fromVirtual)
-                                        val normalizedTo = normalizeCanonicalVirtualPath(
+                                        val normalizedFrom = guard.normalizeCanonicalVirtualPath(fromVirtual)
+                                        val normalizedTo = guard.normalizeCanonicalVirtualPath(
                                             guard.normalizeVirtualPath(cwd, subArg)
                                         )
                                         val srcUri = guard.toVfsUri(normalizedFrom)
@@ -623,11 +615,11 @@ class FtpServerEngine(
                                             reply(550, "Invalid path")
                                             continue
                                         }
-                                        if (pathsOverlap(normalizedFrom, normalizedTo) || urisOverlap(srcUri, dstUri)) {
+                                        if (guard.pathsOverlap(normalizedFrom, normalizedTo) || guard.urisOverlap(srcUri, dstUri)) {
                                             reply(550, "Cannot copy between overlapping paths")
                                             continue
                                         }
-                                        val dstRootLocation = canonicalizeUri(dstUri)
+                                        val dstRootLocation = guard.canonicalizeUri(dstUri)
                                         val validationStatus = runCatching {
                                             validateCopyTree(
                                                 srcVirtual = normalizedFrom,
@@ -690,8 +682,8 @@ class FtpServerEngine(
     private suspend fun validateCopyTree(
         srcVirtual: String,
         dstVirtual: String,
-        dstRootLocation: CanonicalLocation?,
-        visitedCanonicalDirs: MutableSet<CanonicalLocation>,
+        dstRootLocation: ServerPathGuard.CanonicalLocation?,
+        visitedCanonicalDirs: MutableSet<ServerPathGuard.CanonicalLocation>,
         checkParentWritable: Boolean
     ): CopyStatus {
         val srcUri = guard.toVfsUri(srcVirtual) ?: return CopyStatus.FAILED
@@ -703,12 +695,12 @@ class FtpServerEngine(
             return CopyStatus.PERMISSION_DENIED
         }
 
-        if (pathsOverlap(srcVirtual, dstVirtual) || urisOverlap(srcUri, dstUri)) {
+        if (guard.pathsOverlap(srcVirtual, dstVirtual) || guard.urisOverlap(srcUri, dstUri)) {
             return CopyStatus.OVERLAPPING_PATH
         }
 
-        val srcLocation = canonicalizeUri(srcUri)
-        if (locationsOverlap(srcLocation, dstRootLocation)) {
+        val srcLocation = guard.canonicalizeUri(srcUri)
+        if (guard.locationsOverlap(srcLocation, dstRootLocation)) {
             return CopyStatus.OVERLAPPING_PATH
         }
 
@@ -754,8 +746,8 @@ class FtpServerEngine(
     private suspend fun copyVirtualRecursive(
         srcVirtual: String,
         dstVirtual: String,
-        dstRootLocation: CanonicalLocation?,
-        visitedCanonicalDirs: MutableSet<CanonicalLocation>
+        dstRootLocation: ServerPathGuard.CanonicalLocation?,
+        visitedCanonicalDirs: MutableSet<ServerPathGuard.CanonicalLocation>
     ): CopyStatus {
         val srcUri = guard.toVfsUri(srcVirtual) ?: return CopyStatus.FAILED
         val srcNode = vfsManager.stat(srcUri) ?: return CopyStatus.FAILED
@@ -763,12 +755,12 @@ class FtpServerEngine(
         val dstUri = guard.toVfsUri(dstVirtual) ?: return CopyStatus.FAILED
         if (!vfsManager.isWritable(dstSplit.first)) return CopyStatus.PERMISSION_DENIED
 
-        if (pathsOverlap(srcVirtual, dstVirtual) || urisOverlap(srcUri, dstUri)) {
+        if (guard.pathsOverlap(srcVirtual, dstVirtual) || guard.urisOverlap(srcUri, dstUri)) {
             return CopyStatus.OVERLAPPING_PATH
         }
 
-        val srcLocation = canonicalizeUri(srcUri)
-        if (locationsOverlap(srcLocation, dstRootLocation)) {
+        val srcLocation = guard.canonicalizeUri(srcUri)
+        if (guard.locationsOverlap(srcLocation, dstRootLocation)) {
             return CopyStatus.OVERLAPPING_PATH
         }
 
@@ -822,130 +814,6 @@ class FtpServerEngine(
             }
             CopyStatus.SUCCESS
         }
-    }
-
-    private fun normalizeCanonicalVirtualPath(path: String): String {
-        val segments = ArrayDeque<String>()
-        for (part in path.replace('\\', '/').split('/')) {
-            when (part) {
-                "", "." -> Unit
-                ".." -> if (segments.isNotEmpty()) segments.removeLast()
-                else -> segments.addLast(part)
-            }
-        }
-        return if (segments.isEmpty()) "/" else "/" + segments.joinToString("/")
-    }
-
-    private fun pathsOverlap(pathA: String, pathB: String): Boolean {
-        val a = normalizeCanonicalVirtualPath(pathA)
-        val b = normalizeCanonicalVirtualPath(pathB)
-        return a == b ||
-                a == "/" ||
-                b == "/" ||
-                b.startsWith("$a/") ||
-                a.startsWith("$b/")
-    }
-
-    private fun resolveCanonicalLocalPath(path: String): String {
-        val normalized = normalizeCanonicalVirtualPath(path)
-        var current: File? = File(normalized)
-        val trailingSegments = ArrayDeque<String>()
-
-        while (current != null && !current.exists()) {
-            val name = current.name
-            if (name.isNotEmpty()) {
-                trailingSegments.addFirst(name)
-            }
-            current = current.parentFile
-        }
-
-        val canonicalBase = runCatching { current?.canonicalPath }.getOrNull() ?: normalized
-        if (trailingSegments.isEmpty()) {
-            return normalizeCanonicalVirtualPath(canonicalBase)
-        }
-
-        val combined = buildString {
-            append(canonicalBase.trimEnd('/'))
-            for (segment in trailingSegments) {
-                append('/')
-                append(segment)
-            }
-        }
-        return normalizeCanonicalVirtualPath(combined)
-    }
-
-    private fun canonicalizeUri(uri: Any): CanonicalLocation? {
-        val raw = uri.toString().trim()
-        if (raw.isEmpty()) return null
-
-        if (raw.startsWith("/")) {
-            return CanonicalLocation(
-                namespace = "local",
-                authority = "",
-                path = resolveCanonicalLocalPath(raw)
-            )
-        }
-
-        val parsed = runCatching { URI(raw) }.getOrNull()
-        val scheme: String
-        val authority: String
-        val rawPath: String
-
-        if (parsed?.scheme != null && parsed.path != null) {
-            scheme = parsed.scheme.lowercase(Locale.US)
-            authority = parsed.rawAuthority?.lowercase(Locale.US) ?: ""
-            rawPath = parsed.path
-        } else {
-            val schemeIdx = raw.indexOf("://")
-            if (schemeIdx <= 0) return null
-            scheme = raw.substring(0, schemeIdx).lowercase(Locale.US)
-            val afterScheme = raw.substring(schemeIdx + 3)
-            val pathStart = afterScheme.indexOf('/')
-            if (pathStart < 0) return null
-            authority = afterScheme.substring(0, pathStart).lowercase(Locale.US)
-            rawPath = afterScheme.substring(pathStart)
-        }
-
-        val isLocalNamespace = authority.isEmpty() &&
-                scheme in setOf("file", "local", "root", "shizuku")
-
-        return if (isLocalNamespace) {
-            CanonicalLocation(
-                namespace = "local",
-                authority = "",
-                path = resolveCanonicalLocalPath(rawPath)
-            )
-        } else {
-            CanonicalLocation(
-                namespace = scheme,
-                authority = authority,
-                path = normalizeCanonicalVirtualPath(rawPath)
-            )
-        }
-    }
-
-    private fun locationsOverlap(locA: CanonicalLocation?, locB: CanonicalLocation?): Boolean {
-        if (locA == null || locB == null) return false
-        if (locA.namespace != locB.namespace || locA.authority != locB.authority) return false
-        return pathsOverlap(locA.path, locB.path)
-    }
-
-    private fun urisOverlap(uriA: Any, uriB: Any): Boolean {
-        return locationsOverlap(canonicalizeUri(uriA), canonicalizeUri(uriB))
-    }
-
-    private fun isSameCanonicalLocation(
-        virtualA: String,
-        virtualB: String,
-        uriA: Any,
-        uriB: Any
-    ): Boolean {
-        if (normalizeCanonicalVirtualPath(virtualA) == normalizeCanonicalVirtualPath(virtualB)) {
-            return true
-        }
-        val locA = canonicalizeUri(uriA) ?: return false
-        val locB = canonicalizeUri(uriB) ?: return false
-        return locA == locB
     }
 
     private fun resolvePasvIpv4(localAddress: InetAddress): String {

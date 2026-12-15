@@ -1,9 +1,13 @@
 package dev.cubewhy.freefilemanager.server
 
+import android.util.Log.i
 import dev.cubewhy.freefilemanager.vfs.VfsManager
 import dev.cubewhy.freefilemanager.vfs.VfsNode
 import dev.cubewhy.freefilemanager.vfs.VfsUri
+import java.io.File
+import java.net.URI
 import java.security.MessageDigest
+import java.util.Locale
 
 class ServerPathGuard(
     private val vfsManager: VfsManager,
@@ -71,5 +75,128 @@ class ServerPathGuard(
 
     private fun constantTimeEquals(a: String, b: String): Boolean {
         return MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
+    }
+
+    data class CanonicalLocation(
+        val namespace: String,
+        val authority: String,
+        val path: String
+    )
+
+    fun normalizeCanonicalVirtualPath(path: String): String {
+        val segments = ArrayDeque<String>()
+        for (part in path.replace('\\', '/').split('/')) {
+            when (part) {
+                "", "." -> Unit
+                ".." -> if (segments.isNotEmpty()) segments.removeLast()
+                else -> segments.addLast(part)
+            }
+        }
+        return if (segments.isEmpty()) "/" else "/" + segments.joinToString("/")
+    }
+
+    fun pathsOverlap(pathA: String, pathB: String): Boolean {
+        val a = normalizeCanonicalVirtualPath(pathA)
+        val b = normalizeCanonicalVirtualPath(pathB)
+        return a == b ||
+                a == "/" ||
+                b == "/" ||
+                b.startsWith("$a/") ||
+                a.startsWith("$b/")
+    }
+
+    fun canonicalizeUri(uri: VfsUri): CanonicalLocation {
+        return when (uri.scheme) {
+            VfsUri.SCHEME_LOCAL -> CanonicalLocation(
+                namespace = VfsUri.SCHEME_LOCAL,
+                authority = "",
+                path = resolveCanonicalLocalPath(uri.path)
+            )
+
+            VfsUri.SCHEME_SAF, VfsUri.SCHEME_REMOTE -> {
+                val slashIdx = uri.path.indexOf('/')
+                val authority = if (slashIdx >= 0) uri.path.substring(0, slashIdx) else uri.path
+                val relativePath = if (slashIdx >= 0) uri.path.substring(slashIdx + 1) else ""
+                CanonicalLocation(
+                    namespace = uri.scheme,
+                    authority = authority,
+                    path = normalizeCanonicalVirtualPath(relativePath)
+                )
+            }
+
+            VfsUri.SCHEME_ARCHIVE -> {
+                val split = uri.path.lastIndexOf(VfsUri.ARCHIVE_SEPARATOR)
+                if (split >= 0) {
+                    val hostCanonical = canonicalizeUri(VfsUri.parse(uri.path.substring(0, split)))
+                    val innerPath = uri.path.substring(split + VfsUri.ARCHIVE_SEPARATOR.length)
+                    CanonicalLocation(
+                        namespace = VfsUri.SCHEME_ARCHIVE,
+                        authority = "${hostCanonical.namespace}|${hostCanonical.authority}|${hostCanonical.path}",
+                        path = normalizeCanonicalVirtualPath(innerPath)
+                    )
+                } else {
+                    CanonicalLocation(
+                        namespace = VfsUri.SCHEME_ARCHIVE,
+                        authority = "",
+                        path = normalizeCanonicalVirtualPath(uri.path)
+                    )
+                }
+            }
+
+            else -> CanonicalLocation(
+                namespace = uri.scheme.lowercase(Locale.US),
+                authority = "",
+                path = normalizeCanonicalVirtualPath(uri.path)
+            )
+        }
+    }
+
+    fun locationsOverlap(locA: CanonicalLocation?, locB: CanonicalLocation?): Boolean {
+        if (locA == null || locB == null) return false
+        if (locA.namespace != locB.namespace || locA.authority != locB.authority) return false
+        return pathsOverlap(locA.path, locB.path)
+    }
+
+    fun urisOverlap(uriA: VfsUri, uriB: VfsUri): Boolean {
+        return locationsOverlap(canonicalizeUri(uriA), canonicalizeUri(uriB))
+    }
+
+    fun isSameCanonicalLocation(
+        virtualA: String,
+        virtualB: String,
+        uriA: VfsUri,
+        uriB: VfsUri
+    ): Boolean {
+        return normalizeCanonicalVirtualPath(virtualA) == normalizeCanonicalVirtualPath(virtualB) || canonicalizeUri(
+            uriA
+        ) == canonicalizeUri(uriB)
+    }
+
+    private fun resolveCanonicalLocalPath(path: String): String {
+        val normalized = normalizeCanonicalVirtualPath(path)
+        var current: File? = File(normalized)
+        val trailingSegments = ArrayDeque<String>()
+
+        while (current != null && !current.exists()) {
+            val name = current.name
+            if (name.isNotEmpty()) {
+                trailingSegments.addFirst(name)
+            }
+            current = current.parentFile
+        }
+
+        val canonicalBase = runCatching { current?.canonicalPath }.getOrNull() ?: normalized
+        if (trailingSegments.isEmpty()) {
+            return normalizeCanonicalVirtualPath(canonicalBase)
+        }
+
+        val combined = buildString {
+            append(canonicalBase.trimEnd('/'))
+            for (segment in trailingSegments) {
+                append('/')
+                append(segment)
+            }
+        }
+        return normalizeCanonicalVirtualPath(combined)
     }
 }
