@@ -65,11 +65,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cubewhy.freefilemanager.R
+import dev.cubewhy.freefilemanager.ui.components.DirectoryPickerRoot
+import dev.cubewhy.freefilemanager.ui.components.VfsFileBrowser
+import dev.cubewhy.freefilemanager.ui.components.rememberVfsBrowserController
+import dev.cubewhy.freefilemanager.ui.state.SortMode
 import dev.cubewhy.freefilemanager.util.ByteSizeFormatter
 import dev.cubewhy.freefilemanager.vfs.VfsManager
 import dev.cubewhy.freefilemanager.vfs.VfsNode
 import dev.cubewhy.freefilemanager.vfs.VfsUri
 import dev.cubewhy.freefilemanager.viewer.FileOpenerRegistry
+import dev.cubewhy.freefilemanager.viewer.ThumbnailLoader
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -510,7 +515,6 @@ fun UnsavedChangesDialog(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SaveAsScreen(
     initialDir: VfsUri,
@@ -518,89 +522,38 @@ fun SaveAsScreen(
     showHidden: Boolean,
     vfsManager: VfsManager,
     openerRegistry: FileOpenerRegistry,
+    thumbnailLoader: ThumbnailLoader,
+    storageRoots: List<DirectoryPickerRoot> = emptyList(),
+    initialSortMode: SortMode = SortMode.NAME_ASC,
     onDismiss: () -> Unit,
     onConfirm: (targetDir: VfsUri, fileName: String) -> Unit
 ) {
-    var currentDir by remember(initialDir) { mutableStateOf(initialDir) }
+    val controller = rememberVfsBrowserController(
+        initialDir = initialDir,
+        showHidden = showHidden,
+        vfsManager = vfsManager,
+        initialSortMode = initialSortMode
+    )
     var fileName by remember(initialFileName) { mutableStateOf(initialFileName) }
-    var entries by remember { mutableStateOf<List<VfsNode>>(emptyList()) }
-    var isRefreshing by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
+    val currentDir = controller.pane.uri
+    val canSave = fileName.isNotBlank() && vfsManager.isWritable(currentDir)
 
-    fun loadDir(dir: VfsUri, spinner: Boolean) {
-        scope.launch {
-            if (spinner) isRefreshing = true
-            runCatching {
-                val raw = vfsManager.list(dir)
-                val filtered = if (showHidden) raw else raw.filterNot { it.name.startsWith(".") }
-                val sorted = filtered.sortedWith(
-                    compareBy<VfsNode> { !it.isDirectory }.thenBy { it.name.lowercase(Locale.US) }
-                )
-                val parent = vfsManager.parentOf(dir)
-                if (parent != null) {
-                    listOf(VfsNode(parent, "..", isDirectory = true, isParentEntry = true)) + sorted
-                } else {
-                    sorted
+    VfsFileBrowser(
+        controller = controller,
+        openerRegistry = openerRegistry,
+        thumbnailLoader = thumbnailLoader,
+        title = stringResource(R.string.editor_save_as_title),
+        storageRoots = storageRoots,
+        onDismiss = onDismiss,
+        onItemClick = { node ->
+            when {
+                node.isBrokenSymlink -> Unit
+                node.isDirectory || node.isParentEntry -> {
+                    controller.navigate(node.uri, restoreScroll = node.isParentEntry)
                 }
-            }.onSuccess { list ->
-                entries = list
-                error = null
-                isRefreshing = false
-            }.onFailure { err ->
-                error = err.message
-                isRefreshing = false
-            }
-        }
-    }
 
-    LaunchedEffect(currentDir) {
-        loadDir(currentDir, spinner = false)
-    }
-
-    Scaffold(
-        topBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                shadowElevation = 2.dp
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .height(52.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onDismiss) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.cd_back)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.editor_save_as_title),
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                            Text(
-                                text = currentDir.displayPath(),
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                    val parentUri = vfsManager.parentOf(currentDir)
-                    IconButton(
-                        onClick = { parentUri?.let { currentDir = it } },
-                        enabled = parentUri != null
-                    ) {
-                        Icon(
-                            Icons.Default.ArrowUpward,
-                            contentDescription = stringResource(R.string.action_up)
-                        )
-                    }
+                else -> {
+                    fileName = node.name
                 }
             }
         },
@@ -622,106 +575,21 @@ fun SaveAsScreen(
                         onValueChange = { fileName = it },
                         label = { Text(stringResource(R.string.dialog_name_label)) },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(
+                            onDone = { if (canSave) onConfirm(currentDir, fileName) }
+                        ),
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = { onConfirm(currentDir, fileName) },
-                        enabled = fileName.isNotBlank() && vfsManager.isWritable(currentDir)
+                        enabled = canSave
                     ) {
                         Text(stringResource(R.string.editor_action_save))
                     }
                 }
             }
         }
-    ) { padding ->
-        PullToRefreshBox(
-            isRefreshing = isRefreshing,
-            onRefresh = { loadDir(currentDir, spinner = true) },
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                if (error != null) {
-                    Text(
-                        text = error!!,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f))
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-                LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    items(entries, key = { it.uri.toUriString() }) { node ->
-                        val opener = remember(node.name, node.isDirectory, openerRegistry) {
-                            if (node.isDirectory) null else openerRegistry.findDefaultOpener(node)
-                        }
-                        val icon = if (node.isDirectory) {
-                            Icons.Default.Folder
-                        } else {
-                            opener?.fileIcon ?: Icons.AutoMirrored.Filled.InsertDriveFile
-                        }
-                        val tint = if (node.isDirectory) {
-                            Color(0xFFFFB300)
-                        } else {
-                            opener?.fileIconTint ?: MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    if (node.isDirectory || node.isParentEntry) {
-                                        currentDir = node.uri
-                                    } else {
-                                        fileName = node.name
-                                    }
-                                }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = tint,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = node.name,
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val meta = if (node.isParentEntry) {
-                                    stringResource(R.string.parent_directory)
-                                } else if (node.isDirectory) {
-                                    if (node.lastModified > 0L) formatShortDate(node.lastModified) else ""
-                                } else {
-                                    val sz = ByteSizeFormatter.format(node.size)
-                                    if (node.lastModified > 0L) "$sz · ${formatShortDate(node.lastModified)}" else sz
-                                }
-                                if (meta.isNotEmpty()) {
-                                    Text(
-                                        text = meta,
-                                        fontSize = 10.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun formatShortDate(millis: Long): String {
-    return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(millis))
+    )
 }

@@ -233,8 +233,11 @@ internal fun FileManagerOverlays(
             session = viewModel.textEditorSession,
             vfsManager = viewModel.vfsManager,
             openerRegistry = viewModel.fileOpenerRegistry,
+            thumbnailLoader = viewModel.thumbnailLoader,
             showHidden = uiState.showHidden,
-            fallbackSaveDir = uiState.activePaneState.uri
+            fallbackSaveDir = uiState.activePaneState.uri,
+            storageRoots = directoryPickerRoots,
+            initialSortMode = uiState.sortMode
         )
     }
 

@@ -1,6 +1,5 @@
 package dev.cubewhy.freefilemanager.picker
 
-import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
 import android.os.Bundle
@@ -12,15 +11,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,22 +26,13 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -62,20 +47,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.cubewhy.freefilemanager.R
 import dev.cubewhy.freefilemanager.ui.components.ArchivePasswordDialog
@@ -85,12 +62,12 @@ import dev.cubewhy.freefilemanager.ui.components.LongClickIconButton
 import dev.cubewhy.freefilemanager.ui.components.PredictiveBackContainer
 import dev.cubewhy.freefilemanager.ui.components.SortDialog
 import dev.cubewhy.freefilemanager.ui.components.SshAuthDialog
-import dev.cubewhy.freefilemanager.ui.screen.AnimatedPathText
+import dev.cubewhy.freefilemanager.ui.components.StorageRootPathSelector
+import dev.cubewhy.freefilemanager.ui.components.VfsBrowserOverflowMenu
 import dev.cubewhy.freefilemanager.ui.screen.AnimatedSelectedCountText
 import dev.cubewhy.freefilemanager.ui.screen.SearchScreen
 import dev.cubewhy.freefilemanager.ui.theme.FreeFileManagerTheme
 import dev.cubewhy.freefilemanager.vfs.VfsUri
-import kotlinx.coroutines.launch
 import java.util.Locale
 
 class VfsFilePickerActivity : ComponentActivity() {
@@ -113,7 +90,7 @@ class VfsFilePickerActivity : ComponentActivity() {
                     allowMultiple = allowMultiple,
                     mimeFilters = mimeFilters,
                     onCancel = {
-                        setResult(Activity.RESULT_CANCELED)
+                        setResult(RESULT_CANCELED)
                         finish()
                     },
                     onConfirm = { returnPickedFiles(it) }
@@ -124,7 +101,7 @@ class VfsFilePickerActivity : ComponentActivity() {
 
     private fun returnPickedFiles(uris: List<VfsUri>) {
         if (uris.isEmpty()) {
-            setResult(Activity.RESULT_CANCELED)
+            setResult(RESULT_CANCELED)
             finish()
             return
         }
@@ -141,7 +118,7 @@ class VfsFilePickerActivity : ComponentActivity() {
                 clipData = clip
             }
         }
-        setResult(Activity.RESULT_OK, result)
+        setResult(RESULT_OK, result)
         finish()
     }
 }
@@ -158,13 +135,7 @@ private fun VfsFilePickerScreen(
     val archivePasswordPrompt by viewModel.pendingArchivePassword.collectAsState()
     val sshAuthSession by viewModel.sshAuthSession.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
-    val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
     val filterFocusRequester = remember { FocusRequester() }
-    val pathScrollState = rememberScrollState()
-
-    var rootMenuExpanded by remember { mutableStateOf(false) }
-    var overflowMenuExpanded by remember { mutableStateOf(false) }
 
     val hasSelection = uiState.pane.selectedUris.isNotEmpty()
 
@@ -245,87 +216,13 @@ private fun VfsFilePickerScreen(
                                         )
                                     }
 
-                                    Box(modifier = Modifier.weight(1f)) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .animateContentSize(
-                                                    animationSpec = spring(
-                                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                                        stiffness = Spring.StiffnessMediumLow
-                                                    )
-                                                )
-                                                .combinedClickable(
-                                                    onClick = { rootMenuExpanded = true },
-                                                    onLongClick = {
-                                                        haptic.performHapticFeedback(
-                                                            HapticFeedbackType.LongPress
-                                                        )
-                                                        viewModel.setShowGoToPathDialog(true)
-                                                    }
-                                                )
-                                                .pointerInput(pathScrollState) {
-                                                    awaitPointerEventScope {
-                                                        while (true) {
-                                                            val event = awaitPointerEvent()
-                                                            if (event.type == PointerEventType.Scroll) {
-                                                                val delta =
-                                                                    event.changes.firstOrNull()?.scrollDelta
-                                                                if (delta != null) {
-                                                                    val offset =
-                                                                        if (delta.x != 0f) delta.x else delta.y
-                                                                    if (offset != 0f) {
-                                                                        scope.launch {
-                                                                            pathScrollState.scrollBy(
-                                                                                offset * 48f
-                                                                            )
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                },
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            AnimatedPathText(
-                                                path = uiState.pane.uri.displayPath(),
-                                                scrollState = pathScrollState,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                            Icon(
-                                                imageVector = Icons.Default.ArrowDropDown,
-                                                contentDescription = stringResource(R.string.action_switch_storage)
-                                            )
-                                        }
-
-                                        DropdownMenu(
-                                            expanded = rootMenuExpanded,
-                                            onDismissRequest = { rootMenuExpanded = false }
-                                        ) {
-                                            uiState.storageRoots.forEach { root ->
-                                                DropdownMenuItem(
-                                                    leadingIcon = {
-                                                        Icon(
-                                                            root.icon,
-                                                            contentDescription = null
-                                                        )
-                                                    },
-                                                    text = {
-                                                        Text(
-                                                            text = root.label,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    },
-                                                    onClick = {
-                                                        rootMenuExpanded = false
-                                                        viewModel.navigate(root.uri)
-                                                    }
-                                                )
-                                            }
-                                        }
-                                    }
+                                    StorageRootPathSelector(
+                                        path = uiState.pane.uri.displayPath(),
+                                        storageRoots = uiState.storageRoots,
+                                        onSelectRoot = { viewModel.navigate(it) },
+                                        onLongClick = { viewModel.setShowGoToPathDialog(true) },
+                                        modifier = Modifier.weight(1f)
+                                    )
 
                                     LongClickIconButton(
                                         onClick = { viewModel.openSearch() },
@@ -337,87 +234,14 @@ private fun VfsFilePickerScreen(
                                         )
                                     }
 
-                                    Box {
-                                        IconButton(onClick = { overflowMenuExpanded = true }) {
-                                            Icon(
-                                                Icons.Default.MoreVert,
-                                                contentDescription = stringResource(R.string.cd_topbar_menu)
-                                            )
-                                        }
-                                        DropdownMenu(
-                                            expanded = overflowMenuExpanded,
-                                            onDismissRequest = { overflowMenuExpanded = false }
-                                        ) {
-                                            DropdownMenuItem(
-                                                leadingIcon = {
-                                                    Icon(
-                                                        Icons.Default.Refresh,
-                                                        contentDescription = null
-                                                    )
-                                                },
-                                                text = { Text(stringResource(R.string.action_refresh)) },
-                                                onClick = {
-                                                    overflowMenuExpanded = false
-                                                    viewModel.refresh(showSpinner = true)
-                                                }
-                                            )
-                                            DropdownMenuItem(
-                                                leadingIcon = {
-                                                    Icon(
-                                                        Icons.Default.FilterList,
-                                                        contentDescription = null
-                                                    )
-                                                },
-                                                text = { Text(stringResource(R.string.action_filter)) },
-                                                trailingIcon = if (uiState.isFilterVisible) {
-                                                    {
-                                                        Icon(
-                                                            Icons.Default.Check,
-                                                            contentDescription = null
-                                                        )
-                                                    }
-                                                } else null,
-                                                onClick = {
-                                                    overflowMenuExpanded = false
-                                                    viewModel.toggleFilter()
-                                                }
-                                            )
-                                            DropdownMenuItem(
-                                                leadingIcon = {
-                                                    Icon(
-                                                        Icons.AutoMirrored.Filled.Sort,
-                                                        contentDescription = null
-                                                    )
-                                                },
-                                                text = { Text(stringResource(R.string.action_sort)) },
-                                                onClick = {
-                                                    overflowMenuExpanded = false
-                                                    viewModel.setShowSortDialog(true)
-                                                }
-                                            )
-                                            DropdownMenuItem(
-                                                leadingIcon = {
-                                                    Icon(
-                                                        Icons.Default.Visibility,
-                                                        contentDescription = null
-                                                    )
-                                                },
-                                                text = { Text(stringResource(R.string.action_hidden_files)) },
-                                                trailingIcon = if (uiState.showHidden) {
-                                                    {
-                                                        Icon(
-                                                            Icons.Default.Check,
-                                                            contentDescription = null
-                                                        )
-                                                    }
-                                                } else null,
-                                                onClick = {
-                                                    overflowMenuExpanded = false
-                                                    viewModel.toggleShowHidden()
-                                                }
-                                            )
-                                        }
-                                    }
+                                    VfsBrowserOverflowMenu(
+                                        showHidden = uiState.showHidden,
+                                        onRefresh = { viewModel.refresh(showSpinner = true) },
+                                        onOpenSort = { viewModel.setShowSortDialog(true) },
+                                        onToggleShowHidden = { viewModel.toggleShowHidden() },
+                                        isFilterVisible = uiState.isFilterVisible,
+                                        onToggleFilter = { viewModel.toggleFilter() }
+                                    )
                                 }
                             }
                         }

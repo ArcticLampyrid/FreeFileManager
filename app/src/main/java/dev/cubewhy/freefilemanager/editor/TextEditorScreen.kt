@@ -98,9 +98,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import dev.cubewhy.freefilemanager.R
+import dev.cubewhy.freefilemanager.ui.components.DirectoryPickerRoot
+import dev.cubewhy.freefilemanager.ui.state.SortMode
 import dev.cubewhy.freefilemanager.vfs.VfsManager
 import dev.cubewhy.freefilemanager.vfs.VfsUri
 import dev.cubewhy.freefilemanager.viewer.FileOpenerRegistry
+import dev.cubewhy.freefilemanager.viewer.ThumbnailLoader
 import io.github.rosemoe.sora.event.ContentChangeEvent
 import io.github.rosemoe.sora.event.SelectionChangeEvent
 import io.github.rosemoe.sora.widget.CodeEditor
@@ -113,8 +116,11 @@ fun TextEditorScreen(
     session: TextEditorSession,
     vfsManager: VfsManager,
     openerRegistry: FileOpenerRegistry,
+    thumbnailLoader: ThumbnailLoader,
     showHidden: Boolean,
-    fallbackSaveDir: VfsUri
+    fallbackSaveDir: VfsUri,
+    storageRoots: List<DirectoryPickerRoot> = emptyList(),
+    initialSortMode: SortMode = SortMode.NAME_ASC
 ) {
     val uiState by session.state.collectAsState()
     val activeBuffer = uiState.activeBuffer
@@ -964,7 +970,6 @@ fun TextEditorScreen(
     }
 
     if (uiState.dialog == EditorDialogState.SaveAs && activeBuffer != null) {
-        BackHandler { session.dismissDialog() }
         val startDir = vfsManager.parentOf(activeBuffer.uri) ?: fallbackSaveDir
         SaveAsScreen(
             initialDir = startDir,
@@ -972,6 +977,9 @@ fun TextEditorScreen(
             showHidden = showHidden,
             vfsManager = vfsManager,
             openerRegistry = openerRegistry,
+            thumbnailLoader = thumbnailLoader,
+            storageRoots = storageRoots,
+            initialSortMode = initialSortMode,
             onDismiss = { session.dismissDialog() },
             onConfirm = { targetDir, fileName ->
                 session.saveActiveAs(targetDir, fileName, savedMsg)
