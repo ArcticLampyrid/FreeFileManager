@@ -141,6 +141,8 @@ class VfsManager {
             return@withContext
         }
 
+        if (source.uri == targetProvider.resolve(targetDir, source.name)) return@withContext
+
         if (source.isDirectory) {
             val destDir: VfsUri = targetProvider.createDirectory(targetDir, source.name)
             val children: List<VfsNode> = list(source.uri).filterNot { it.isParentEntry }
@@ -366,6 +368,11 @@ class VfsManager {
             resolveTargetName(source, targetDir, conflictSession) ?: return@withContext
         val targetUri = targetProvider.resolve(targetDir, resolvedName)
 
+        if (source.uri == targetUri) {
+            onProgress(resolvedName, source.size.coerceAtLeast(0L))
+            return@withContext
+        }
+
         if (source.isSymlink) {
             copySymlink(source, targetDir, targetProvider, resolvedName, onProgress)
             return@withContext
@@ -392,10 +399,6 @@ class VfsManager {
                 copyWithProgress(child, destDir, conflictSession, onProgress)
             }
         } else {
-            if (source.uri == targetUri) {
-                onProgress(source.name, source.size.coerceAtLeast(0L))
-                return@withContext
-            }
             val buffer = ByteArray(64 * 1024)
             openInputStream(source.uri).use { input ->
                 targetProvider.openOutputStream(targetUri).use { output ->
@@ -424,11 +427,17 @@ class VfsManager {
             throw UnsupportedOperationException("Filesystem is read-only")
         }
 
+        val initialTargetUri = targetProvider.resolve(targetDir, source.name)
+        if (source.uri == initialTargetUri) {
+            onProgress(source.name, source.size.coerceAtLeast(0L))
+            return@withContext
+        }
+
         val resolvedName =
             resolveTargetName(source, targetDir, conflictSession) ?: return@withContext
         val targetUri = targetProvider.resolve(targetDir, resolvedName)
         if (source.uri == targetUri) {
-            onProgress(source.name, source.size.coerceAtLeast(0L))
+            onProgress(resolvedName, source.size.coerceAtLeast(0L))
             return@withContext
         }
 
