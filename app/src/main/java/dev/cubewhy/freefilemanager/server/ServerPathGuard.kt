@@ -161,6 +161,15 @@ class ServerPathGuard(
         return locationsOverlap(canonicalizeUri(uriA), canonicalizeUri(uriB))
     }
 
+    fun isOverlapping(
+        virtualA: String,
+        virtualB: String,
+        uriA: VfsUri,
+        uriB: VfsUri
+    ): Boolean {
+        return pathsOverlap(virtualA, virtualB) || urisOverlap(uriA, uriB)
+    }
+
     fun isSameCanonicalLocation(
         virtualA: String,
         virtualB: String,

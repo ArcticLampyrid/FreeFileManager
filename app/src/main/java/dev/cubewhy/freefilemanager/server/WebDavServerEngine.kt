@@ -4,6 +4,7 @@ import android.util.Base64
 import android.webkit.MimeTypeMap
 import dev.cubewhy.freefilemanager.vfs.VfsManager
 import dev.cubewhy.freefilemanager.vfs.VfsNode
+import dev.cubewhy.freefilemanager.vfs.VfsUri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -11,6 +12,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -58,17 +60,17 @@ class WebDavServerEngine(
         scope.cancel()
     }
 
-    private suspend fun handleConnection(socket: Socket) {
+    private suspend fun handleConnection(socket: Socket) = withContext(Dispatchers.IO) {
         try {
             socket.soTimeout = 120_000
             val input = BufferedInputStream(socket.getInputStream())
             val output = BufferedOutputStream(socket.getOutputStream())
 
-            val requestLine = readAsciiLine(input) ?: return
+            val requestLine = readAsciiLine(input) ?: return@withContext
             val parts = requestLine.split(' ')
             if (parts.size < 2) {
                 sendSimpleResponse(output, 400, "Bad Request")
-                return
+                return@withContext
             }
             val method = parts[0].uppercase(Locale.US)
             val rawTarget = parts[1].substringBefore('?')
@@ -92,7 +94,7 @@ class WebDavServerEngine(
                     "Unauthorized",
                     extraHeaders = mapOf("WWW-Authenticate" to "Basic realm=\"FFM WebDAV\"")
                 )
-                return
+                return@withContext
             }
 
             val virtualPath = decodeRequestPath(rawTarget)
@@ -257,16 +259,16 @@ class WebDavServerEngine(
         headOnly: Boolean,
         rangeHeader: String?,
         output: OutputStream
-    ) {
+    ) = withContext(Dispatchers.IO) {
         val uri = guard.toVfsUri(virtualPath)
         if (uri == null) {
             sendSimpleResponse(output, 403, "Forbidden")
-            return
+            return@withContext
         }
         val node = runCatching { vfsManager.stat(uri) }.getOrNull()
         if (node == null && virtualPath != "/") {
             sendSimpleResponse(output, 404, "Not Found")
-            return
+            return@withContext
         }
         if (node == null || node.isDirectory) {
             val children = runCatching { guard.listChildren(virtualPath) }.getOrDefault(emptyList()).orEmpty()
@@ -282,7 +284,7 @@ class WebDavServerEngine(
             } else {
                 sendBytesResponse(output, 200, "OK", "text/html; charset=utf-8", html)
             }
-            return
+            return@withContext
         }
 
         val totalSize = node.size.coerceAtLeast(0L)
@@ -310,12 +312,12 @@ class WebDavServerEngine(
                     isPartial = true
                 }
             }
-            if (isPartial && (start < 0L || start > end || start >= totalSize)) {
+            if (isPartial && (start !in 0L..end || start >= totalSize)) {
                 sendSimpleResponse(
                     output, 416, "Range Not Satisfiable",
                     extraHeaders = mapOf("Content-Range" to "bytes */$totalSize")
                 )
-                return
+                return@withContext
             }
         }
 
@@ -370,8 +372,10 @@ class WebDavServerEngine(
         }
 
         if (headers["expect"]?.equals("100-continue", ignoreCase = true) == true) {
-            output.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
-            output.flush()
+            withContext(Dispatchers.IO) {
+                output.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                output.flush()
+            }
         }
 
         val existed = runCatching { vfsManager.exists(uri) }.getOrDefault(false)
@@ -450,26 +454,64 @@ class WebDavServerEngine(
             sendSimpleResponse(output, 400, "Bad Request")
             return
         }
-        val destPathRaw = runCatching { URI(rawDest).rawPath }.getOrNull() ?: rawDest
-        val destVirtual = decodeRequestPath(destPathRaw)
+        val normalizedSource = guard.normalizeCanonicalVirtualPath(sourceVirtual)
+        val destPathRaw = extractDestinationPath(rawDest)
+        val normalizedDest = guard.normalizeCanonicalVirtualPath(decodeRequestPath(destPathRaw))
         val overwrite = !headers["overwrite"].equals("F", ignoreCase = true)
 
-        val srcUri = guard.toVfsUri(sourceVirtual)
-        val dstUri = guard.toVfsUri(destVirtual)
-        val dstSplit = guard.splitParentAndName(destVirtual)
+        if (normalizedSource == "/") {
+            sendSimpleResponse(output, 403, "Forbidden")
+            return
+        }
+
+        val srcUri = guard.toVfsUri(normalizedSource)
+        val dstUri = guard.toVfsUri(normalizedDest)
+        val dstSplit = guard.splitParentAndName(normalizedDest)
         if (srcUri == null || dstUri == null || dstSplit == null) {
             sendSimpleResponse(output, 403, "Forbidden")
             return
         }
+
         val srcNode = runCatching { vfsManager.stat(srcUri) }.getOrNull()
         if (srcNode == null) {
             sendSimpleResponse(output, 404, "Not Found")
             return
         }
+
+        if (guard.isOverlapping(normalizedSource, normalizedDest, srcUri, dstUri)) {
+            sendSimpleResponse(output, 403, "Forbidden")
+            return
+        }
+
+        val dstParentNode = runCatching { vfsManager.stat(dstSplit.first) }.getOrNull()
+        if (dstParentNode == null || !dstParentNode.isDirectory) {
+            sendSimpleResponse(output, 409, "Conflict")
+            return
+        }
+        if (!vfsManager.isWritable(dstSplit.first)) {
+            sendSimpleResponse(output, 403, "Forbidden")
+            return
+        }
+
         val dstExists = runCatching { vfsManager.exists(dstUri) }.getOrDefault(false)
         if (dstExists && !overwrite) {
             sendSimpleResponse(output, 412, "Precondition Failed")
             return
+        }
+        if (dstExists && (!guard.permissions.canDelete || !vfsManager.isWritable(dstUri))) {
+            sendSimpleResponse(output, 403, "Forbidden")
+            return
+        }
+
+        val dstRootLocation = guard.canonicalizeUri(dstUri)
+        if (!isMove && srcNode.isDirectory) {
+            val validTree = runCatching {
+                validateCopySourceTree(srcNode, dstRootLocation, mutableSetOf())
+            }.getOrDefault(false)
+            if (!validTree) {
+                sendSimpleResponse(output, 403, "Forbidden")
+                return
+            }
         }
 
         runCatching {
@@ -477,11 +519,23 @@ class WebDavServerEngine(
             if (isMove) {
                 val moved = vfsManager.providerFor(srcUri).moveDirect(srcUri, dstSplit.first, dstSplit.second)
                 if (!moved) {
-                    copyNodeToExactTarget(srcNode, dstSplit.first, dstSplit.second)
+                    copyNodeToExactTarget(
+                        source = srcNode,
+                        targetParent = dstSplit.first,
+                        targetName = dstSplit.second,
+                        dstRootLocation = dstRootLocation,
+                        visitedCanonicalDirs = mutableSetOf()
+                    )
                     vfsManager.delete(srcUri)
                 }
             } else {
-                copyNodeToExactTarget(srcNode, dstSplit.first, dstSplit.second)
+                copyNodeToExactTarget(
+                    source = srcNode,
+                    targetParent = dstSplit.first,
+                    targetName = dstSplit.second,
+                    dstRootLocation = dstRootLocation,
+                    visitedCanonicalDirs = mutableSetOf()
+                )
             }
         }.onSuccess {
             if (dstExists) sendSimpleResponse(output, 204, "No Content")
@@ -491,16 +545,61 @@ class WebDavServerEngine(
         }
     }
 
-    private suspend fun copyNodeToExactTarget(
+    private suspend fun validateCopySourceTree(
         source: VfsNode,
-        targetParent: dev.cubewhy.freefilemanager.vfs.VfsUri,
-        targetName: String
-    ) {
-        if (source.isDirectory) {
-            val destDir = vfsManager.createDirectory(targetParent, targetName)
+        dstRootLocation: ServerPathGuard.CanonicalLocation,
+        visitedCanonicalDirs: MutableSet<ServerPathGuard.CanonicalLocation>
+    ): Boolean {
+        val srcLocation = guard.canonicalizeUri(source.uri)
+        if (guard.locationsOverlap(srcLocation, dstRootLocation)) {
+            return false
+        }
+        if (!source.isDirectory) return true
+        if (!visitedCanonicalDirs.add(srcLocation)) {
+            return false
+        }
+        return try {
             val children = vfsManager.list(source.uri).filterNot { it.isParentEntry }
             for (child in children) {
-                copyNodeToExactTarget(child, destDir, child.name)
+                if (!validateCopySourceTree(child, dstRootLocation, visitedCanonicalDirs)) {
+                    return false
+                }
+            }
+            true
+        } finally {
+            visitedCanonicalDirs.remove(srcLocation)
+        }
+    }
+
+    private suspend fun copyNodeToExactTarget(
+        source: VfsNode,
+        targetParent: VfsUri,
+        targetName: String,
+        dstRootLocation: ServerPathGuard.CanonicalLocation,
+        visitedCanonicalDirs: MutableSet<ServerPathGuard.CanonicalLocation>
+    ) {
+        val srcLocation = guard.canonicalizeUri(source.uri)
+        if (guard.locationsOverlap(srcLocation, dstRootLocation)) {
+            throw IllegalArgumentException("Overlapping source and destination")
+        }
+        if (source.isDirectory) {
+            if (!visitedCanonicalDirs.add(srcLocation)) {
+                throw IllegalArgumentException("Cyclic directory link detected")
+            }
+            try {
+                val destDir = vfsManager.createDirectory(targetParent, targetName)
+                val children = vfsManager.list(source.uri).filterNot { it.isParentEntry }
+                for (child in children) {
+                    copyNodeToExactTarget(
+                        source = child,
+                        targetParent = destDir,
+                        targetName = child.name,
+                        dstRootLocation = dstRootLocation,
+                        visitedCanonicalDirs = visitedCanonicalDirs
+                    )
+                }
+            } finally {
+                visitedCanonicalDirs.remove(srcLocation)
             }
         } else {
             val destUri = vfsManager.resolve(targetParent, targetName)
@@ -508,6 +607,19 @@ class WebDavServerEngine(
                 vfsManager.openOutputStream(destUri).use { o -> i.copyTo(o, 64 * 1024) }
             }
         }
+    }
+
+    private fun extractDestinationPath(rawDest: String): String {
+        val parsedPath = runCatching { URI(rawDest).rawPath }.getOrNull()
+        if (!parsedPath.isNullOrEmpty()) return parsedPath
+
+        val withoutQuery = rawDest.substringBefore('#').substringBefore('?')
+        val schemeIdx = withoutQuery.indexOf("://")
+        if (schemeIdx >= 0) {
+            val pathStart = withoutQuery.indexOf('/', schemeIdx + 3)
+            return if (pathStart >= 0) withoutQuery.substring(pathStart) else "/"
+        }
+        return withoutQuery
     }
 
     private fun buildDavResponseXml(virtualPath: String, node: VfsNode): String {
