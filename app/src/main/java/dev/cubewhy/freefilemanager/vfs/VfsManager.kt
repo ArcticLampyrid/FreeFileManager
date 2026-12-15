@@ -1,8 +1,14 @@
 package dev.cubewhy.freefilemanager.vfs
 
+import dev.cubewhy.freefilemanager.search.SearchProgressState
+import dev.cubewhy.freefilemanager.search.SearchRequest
+import dev.cubewhy.freefilemanager.task.ConflictSession
+import dev.cubewhy.freefilemanager.task.ResolvedConflict
+import dev.cubewhy.freefilemanager.util.ChecksumAlgorithm
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.io.OutputStream
@@ -33,8 +39,8 @@ interface VfsProvider {
     fun resolve(parent: VfsUri, childName: String): VfsUri
     suspend fun listLight(uri: VfsUri): List<VfsNode> = list(uri)
     suspend fun diskUsage(uri: VfsUri): DiskUsage? = null
-    fun searchFastPath(request: dev.cubewhy.freefilemanager.search.SearchRequest):
-            kotlinx.coroutines.flow.Flow<dev.cubewhy.freefilemanager.search.SearchProgressState>? =
+    fun searchFastPath(request: SearchRequest):
+            Flow<SearchProgressState>? =
         null
 
     fun supportsSymlinks(uri: VfsUri): Boolean = false
@@ -47,7 +53,7 @@ interface VfsProvider {
 
     suspend fun calculateRemoteChecksum(
         uri: VfsUri,
-        algorithm: dev.cubewhy.freefilemanager.util.ChecksumAlgorithm
+        algorithm: ChecksumAlgorithm
     ): String? = null
 
     suspend fun copyDirect(
@@ -162,7 +168,7 @@ class VfsManager {
     suspend fun renameWithProgress(
         source: VfsNode,
         requestedName: String,
-        conflictSession: dev.cubewhy.freefilemanager.task.ConflictSession,
+        conflictSession: ConflictSession,
         onProgress: (currentName: String, bytesDelta: Long) -> Unit
     ): VfsUri? = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
@@ -355,7 +361,7 @@ class VfsManager {
     suspend fun copyWithProgress(
         source: VfsNode,
         targetDir: VfsUri,
-        conflictSession: dev.cubewhy.freefilemanager.task.ConflictSession,
+        conflictSession: ConflictSession,
         onProgress: (currentName: String, bytesDelta: Long) -> Unit
     ): Unit = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
@@ -417,7 +423,7 @@ class VfsManager {
     suspend fun moveWithProgress(
         source: VfsNode,
         targetDir: VfsUri,
-        conflictSession: dev.cubewhy.freefilemanager.task.ConflictSession,
+        conflictSession: ConflictSession,
         onProgress: (currentName: String, bytesDelta: Long) -> Unit
     ): Unit = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
@@ -537,7 +543,7 @@ class VfsManager {
     private suspend fun resolveTargetName(
         source: VfsNode,
         targetDir: VfsUri,
-        conflictSession: dev.cubewhy.freefilemanager.task.ConflictSession,
+        conflictSession: ConflictSession,
         initialName: String = source.name
     ): String? {
         var candidateName = initialName
@@ -559,9 +565,9 @@ class VfsManager {
                     isIdentical = { areFilesIdentical(source, existingNode) }
                 )
             ) {
-                dev.cubewhy.freefilemanager.task.ResolvedConflict.Skip -> return null
-                dev.cubewhy.freefilemanager.task.ResolvedConflict.Overwrite -> return candidateName
-                is dev.cubewhy.freefilemanager.task.ResolvedConflict.Rename -> {
+                ResolvedConflict.Skip -> return null
+                ResolvedConflict.Overwrite -> return candidateName
+                is ResolvedConflict.Rename -> {
                     candidateName = resolved.newName
                 }
             }
@@ -621,8 +627,7 @@ class VfsManager {
     suspend fun listLight(uri: VfsUri): List<VfsNode> = providerFor(uri).listLight(uri)
     suspend fun diskUsage(uri: VfsUri): DiskUsage? = providerFor(uri).diskUsage(uri)
 
-    fun searchFastPath(request: dev.cubewhy.freefilemanager.search.SearchRequest):
-            kotlinx.coroutines.flow.Flow<dev.cubewhy.freefilemanager.search.SearchProgressState>? =
+    fun searchFastPath(request: SearchRequest): Flow<SearchProgressState>? =
         providerFor(request.rootUri).searchFastPath(request)
 
     fun parseRelativeSegments(rawInput: String): List<String>? {
@@ -736,6 +741,6 @@ class VfsManager {
 
     suspend fun calculateRemoteChecksum(
         uri: VfsUri,
-        algorithm: dev.cubewhy.freefilemanager.util.ChecksumAlgorithm
+        algorithm: ChecksumAlgorithm
     ): String? = providerFor(uri).calculateRemoteChecksum(uri, algorithm)
 }
