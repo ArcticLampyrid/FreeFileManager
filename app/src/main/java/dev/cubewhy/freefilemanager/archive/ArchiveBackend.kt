@@ -1,5 +1,7 @@
 package dev.cubewhy.freefilemanager.archive
 
+import dev.cubewhy.freefilemanager.task.ConflictSession
+import dev.cubewhy.freefilemanager.task.ResolvedConflict
 import dev.cubewhy.freefilemanager.vfs.VfsManager
 import dev.cubewhy.freefilemanager.vfs.VfsNode
 import dev.cubewhy.freefilemanager.vfs.VfsUri
@@ -9,6 +11,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.Locale
@@ -54,7 +57,8 @@ data class CompressionRequest(
     val baseName: String,
     val algorithm: CompressionAlgorithm,
     val password: String? = null,
-    val splitSizeBytes: Long? = null
+    val splitSizeBytes: Long? = null,
+    val conflictSession: ConflictSession = ConflictSession()
 )
 
 data class OperationProgress(
@@ -107,7 +111,7 @@ interface ArchiveBackend {
         request: CompressionRequest,
         vfsManager: VfsManager,
         onProgress: (OperationProgress) -> Unit
-    ): VfsUri {
+    ): VfsUri? {
         throw UnsupportedOperationException("Archive backend '$id' does not support compression")
     }
 
@@ -280,10 +284,27 @@ internal object ArchiveUtils {
         targetDir: VfsUri,
         archiveFileName: String,
         splitSizeBytes: Long?,
-        vfsManager: VfsManager
-    ): VfsUri {
-        if (splitSizeBytes == null || splitSizeBytes <= 0L || sourceFile.length() <= splitSizeBytes) {
-            val targetUri = vfsManager.resolve(targetDir, archiveFileName)
+        vfsManager: VfsManager,
+        conflictSession: ConflictSession = ConflictSession()
+    ): VfsUri? {
+        val totalSize = sourceFile.length()
+        val isSplit = splitSizeBytes != null && splitSizeBytes > 0L && totalSize > splitSizeBytes
+
+        if (!isSplit) {
+            val resolvedName = resolveSingleArchiveTargetName(
+                sourceFile = sourceFile,
+                targetDir = targetDir,
+                initialName = archiveFileName,
+                vfsManager = vfsManager,
+                conflictSession = conflictSession
+            ) ?: return null
+
+            val targetUri = vfsManager.resolve(targetDir, resolvedName)
+            val existing = vfsManager.stat(targetUri)
+            if (existing != null && existing.isDirectory && !existing.isSymlink) {
+                throw IOException("Cannot overwrite directory with archive: $resolvedName")
+            }
+
             withContext(Dispatchers.IO) {
                 FileInputStream(sourceFile).use { input ->
                     vfsManager.openOutputStream(targetUri).use { output ->
@@ -294,18 +315,36 @@ internal object ArchiveUtils {
             return targetUri
         }
 
+        val resolved = resolveSplitArchiveTarget(
+            sourceFile = sourceFile,
+            targetDir = targetDir,
+            initialBaseName = archiveFileName,
+            vfsManager = vfsManager,
+            conflictSession = conflictSession
+        ) ?: return null
+
+        val resolvedBaseName = resolved.baseName
+        val existingParts = resolved.existingParts
         val buffer = ByteArray(64 * 1024)
         var partIndex = 1
         var firstPartUri: VfsUri? = null
+        val writtenPartNames = hashSetOf<String>()
+
         withContext(Dispatchers.IO) {
             FileInputStream(sourceFile).use { input ->
-                var remaining = sourceFile.length()
+                var remaining = totalSize
                 while (remaining > 0L) {
                     currentCoroutineContext().ensureActive()
                     val partSuffix = (partIndex++).toString().padStart(3, '0')
-                    val partName = "$archiveFileName.$partSuffix"
+                    val partName = "$resolvedBaseName.$partSuffix"
                     val partUri = vfsManager.resolve(targetDir, partName)
+                    val existing = vfsManager.stat(partUri)
+                    if (existing != null && existing.isDirectory && !existing.isSymlink) {
+                        throw IOException("Cannot overwrite directory with archive part: $partName")
+                    }
                     if (firstPartUri == null) firstPartUri = partUri
+                    writtenPartNames.add(partName)
+
                     var partWritten = 0L
                     vfsManager.openOutputStream(partUri).use { out ->
                         while (partWritten < splitSizeBytes && remaining > 0L) {
@@ -324,8 +363,152 @@ internal object ArchiveUtils {
                     }
                 }
             }
+
+            // Remove stale split volumes from a previous larger archive
+            for (oldPart in existingParts) {
+                if (oldPart.name !in writtenPartNames && !(oldPart.isDirectory && !oldPart.isSymlink)) {
+                    runCatching { vfsManager.delete(oldPart.uri) }
+                }
+            }
         }
-        return firstPartUri ?: vfsManager.resolve(targetDir, archiveFileName)
+        return firstPartUri ?: vfsManager.resolve(targetDir, resolvedBaseName)
+    }
+
+    private data class ResolvedSplitTarget(
+        val baseName: String,
+        val existingParts: List<VfsNode>
+    )
+
+    private suspend fun resolveSingleArchiveTargetName(
+        sourceFile: File,
+        targetDir: VfsUri,
+        initialName: String,
+        vfsManager: VfsManager,
+        conflictSession: ConflictSession
+    ): String? {
+        var candidateName = initialName
+        while (true) {
+            val candidateUri = vfsManager.resolve(targetDir, candidateName)
+            if (!vfsManager.exists(candidateUri)) return candidateName
+
+            val existingNode = vfsManager.stat(candidateUri) ?: VfsNode(
+                uri = candidateUri,
+                name = candidateName,
+                isDirectory = false
+            )
+            val sourceNode = VfsNode(
+                uri = VfsUri.local(sourceFile.absolutePath),
+                name = candidateName,
+                isDirectory = false,
+                size = sourceFile.length(),
+                lastModified = sourceFile.lastModified()
+            )
+            val suggested = vfsManager.generateAutoRenameName(
+                parent = targetDir,
+                originalName = candidateName,
+                isDirectory = false
+            )
+            when (
+                val decision = conflictSession.resolve(
+                    source = sourceNode,
+                    destination = existingNode,
+                    suggestedAutoRename = suggested,
+                    allowSkipIfIdentical = false,
+                    isIdentical = { false }
+                )
+            ) {
+                ResolvedConflict.Skip -> return null
+                ResolvedConflict.Overwrite -> return candidateName
+                is ResolvedConflict.Rename -> {
+                    candidateName = decision.newName
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveSplitArchiveTarget(
+        sourceFile: File,
+        targetDir: VfsUri,
+        initialBaseName: String,
+        vfsManager: VfsManager,
+        conflictSession: ConflictSession
+    ): ResolvedSplitTarget? {
+        var candidateBase = initialBaseName
+        while (true) {
+            val existingParts = findExistingSplitParts(targetDir, candidateBase, vfsManager)
+            if (existingParts.isEmpty()) {
+                return ResolvedSplitTarget(candidateBase, emptyList())
+            }
+
+            val firstConflict = existingParts.first()
+            val sourceNode = VfsNode(
+                uri = VfsUri.local(sourceFile.absolutePath),
+                name = "$candidateBase.001",
+                isDirectory = false,
+                size = sourceFile.length(),
+                lastModified = sourceFile.lastModified()
+            )
+            val suggestedBase = generateSplitAutoRenameBase(targetDir, candidateBase, vfsManager)
+            when (
+                val decision = conflictSession.resolve(
+                    source = sourceNode,
+                    destination = firstConflict,
+                    suggestedAutoRename = suggestedBase,
+                    allowSkipIfIdentical = false,
+                    isIdentical = { false }
+                )
+            ) {
+                ResolvedConflict.Skip -> return null
+                ResolvedConflict.Overwrite -> {
+                    return ResolvedSplitTarget(candidateBase, existingParts)
+                }
+                is ResolvedConflict.Rename -> {
+                    candidateBase = decision.newName.replace(SPLIT_SUFFIX_REGEX, "")
+                }
+            }
+        }
+    }
+
+    private suspend fun findExistingSplitParts(
+        targetDir: VfsUri,
+        baseName: String,
+        vfsManager: VfsManager
+    ): List<VfsNode> {
+        val pattern = Regex("^${Regex.escape(baseName)}\\.\\d{3,}$")
+        return runCatching { vfsManager.listLight(targetDir) }
+            .getOrDefault(emptyList())
+            .filter { !it.isParentEntry && pattern.matches(it.name) }
+            .sortedBy { it.name }
+    }
+
+    private suspend fun generateSplitAutoRenameBase(
+        targetDir: VfsUri,
+        originalBase: String,
+        vfsManager: VfsManager
+    ): String {
+        val dot = originalBase.lastIndexOf('.')
+        val (rawStem, ext) = if (dot > 0) {
+            originalBase.substring(0, dot) to originalBase.substring(dot)
+        } else {
+            originalBase to ""
+        }
+
+        val match = AUTO_RENAME_SUFFIX_REGEX.matchEntire(rawStem)
+        val parsedIndex = match?.groupValues?.get(2)?.toIntOrNull()
+        val (baseStem, startIndex) = if (match != null && parsedIndex != null) {
+            match.groupValues[1] to (parsedIndex + 1)
+        } else {
+            rawStem to 1
+        }
+
+        var index = startIndex
+        while (true) {
+            val candidate = "$baseStem ($index)$ext"
+            if (findExistingSplitParts(targetDir, candidate, vfsManager).isEmpty()) {
+                return candidate
+            }
+            index++
+        }
     }
 
     suspend fun copyStreamCancellable(
@@ -350,4 +533,7 @@ internal object ArchiveUtils {
         }
         return true
     }
+
+    private val SPLIT_SUFFIX_REGEX = Regex("""\.\d{3,}$""")
+    private val AUTO_RENAME_SUFFIX_REGEX = Regex("""^(.+) \((\d+)\)$""")
 }

@@ -92,7 +92,7 @@ class SingleStreamArchiveBackend(
         request: CompressionRequest,
         vfsManager: VfsManager,
         onProgress: (OperationProgress) -> Unit
-    ): VfsUri = withContext(Dispatchers.IO) {
+    ): VfsUri? = withContext(Dispatchers.IO) {
         val encoder = wrapOutput
             ?: throw UnsupportedOperationException("Backend '$id' is read-only")
         val workCacheDir = cacheDir
@@ -140,7 +140,8 @@ class SingleStreamArchiveBackend(
                 targetDir = request.targetDir,
                 archiveFileName = archiveName,
                 splitSizeBytes = request.splitSizeBytes,
-                vfsManager = vfsManager
+                vfsManager = vfsManager,
+                conflictSession = request.conflictSession
             )
         } finally {
             tempFile.delete()

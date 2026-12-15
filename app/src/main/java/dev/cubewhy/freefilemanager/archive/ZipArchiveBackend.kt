@@ -163,7 +163,7 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
         request: CompressionRequest,
         vfsManager: VfsManager,
         onProgress: (OperationProgress) -> Unit
-    ): VfsUri = withContext(Dispatchers.IO) {
+    ): VfsUri? = withContext(Dispatchers.IO) {
         val ext = resolveOutputExtension(request.algorithm)
         val archiveName = if (request.baseName.lowercase().endsWith(".$ext")) {
             request.baseName
@@ -275,13 +275,14 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
                 runCatching { pfd.close() }
             }
 
-            val destUri = vfsManager.resolve(request.targetDir, archiveName)
-            FileInputStream(outZipFile).use { input ->
-                vfsManager.openOutputStream(destUri).use { output ->
-                    ArchiveUtils.copyStreamCancellable(input, output)
-                }
-            }
-            destUri
+            ArchiveUtils.writeFileToVfsWithOptionalSplit(
+                sourceFile = outZipFile,
+                targetDir = request.targetDir,
+                archiveFileName = archiveName,
+                splitSizeBytes = null,
+                vfsManager = vfsManager,
+                conflictSession = request.conflictSession
+            )
         } finally {
             workDir.deleteRecursively()
         }
