@@ -171,6 +171,9 @@ internal fun FileManagerOverlays(
                 backButtonBehavior = uiState.backButtonBehavior,
                 storageRoots = directoryPickerRoots,
                 remoteSearchEnabled = uiState.remoteSearchEnabled,
+                multithreadedCompression = uiState.multithreadedCompression,
+                compressionThreads = uiState.compressionThreads,
+                maxCompressionThreads = uiState.maxCompressionThreads,
                 knownSshHosts = knownSshHosts,
                 onRemoveKnownSshHost = { viewModel.removeKnownSshHost(it) },
                 onClearKnownSshHosts = { viewModel.clearKnownSshHosts() },
@@ -183,6 +186,8 @@ internal fun FileManagerOverlays(
                 onToggleAutoBackupOnSave = { viewModel.setAutoBackupOnSave(it) },
                 onToggleAutoBackupOnRemote = { viewModel.setAutoBackupOnRemote(it) },
                 onToggleRemoteSearch = { viewModel.setRemoteSearchEnabled(it) },
+                onToggleMultithreadedCompression = { viewModel.setMultithreadedCompression(it) },
+                onSetCompressionThreads = { viewModel.setCompressionThreads(it) },
                 onSelectBackButtonBehavior = { viewModel.setBackButtonBehavior(it) },
                 onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
                 onBack = { viewModel.closeSettings() }

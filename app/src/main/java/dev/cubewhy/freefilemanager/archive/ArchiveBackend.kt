@@ -6,11 +6,13 @@ import dev.cubewhy.freefilemanager.vfs.VfsManager
 import dev.cubewhy.freefilemanager.vfs.VfsNode
 import dev.cubewhy.freefilemanager.vfs.VfsUri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
+import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -71,6 +73,7 @@ data class CompressionRequest(
     val baseName: String,
     val algorithm: CompressionAlgorithm,
     val compressionLevel: Int? = null,
+    val workerThreads: Int = ArchiveUtils.defaultWorkerCount(),
     val password: String? = null,
     val splitSizeBytes: Long? = null,
     val conflictSession: ConflictSession = ConflictSession()
@@ -323,6 +326,32 @@ class ArchiveRegistry {
 }
 
 internal object ArchiveUtils {
+    fun maxWorkerCount(): Int =
+        (Runtime.getRuntime().availableProcessors() - 1).coerceAtLeast(1)
+
+    fun defaultWorkerCount(): Int = maxWorkerCount()
+
+    fun cancellableOutputStream(delegate: OutputStream, job: Job?): OutputStream {
+        if (job == null) return delegate
+        return object : FilterOutputStream(delegate) {
+            override fun write(b: Int) {
+                if (job.isCancelled) throw IOException("Compression cancelled")
+                out.write(b)
+            }
+
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                if (job.isCancelled) throw IOException("Compression cancelled")
+                out.write(b, off, len)
+            }
+
+            override fun flush() {
+                if (job.isCancelled) throw IOException("Compression cancelled")
+                out.flush()
+            }
+        }
+    }
+
+
     suspend fun collectFiles(
         vfsManager: VfsManager,
         sources: List<VfsNode>

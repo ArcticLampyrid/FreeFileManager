@@ -93,6 +93,7 @@ object FileTaskManager {
         currentJob = scope.launch {
             try {
                 block { progress ->
+                    if (currentJob?.isActive != true) return@block
                     _taskState.update { state ->
                         state?.copy(
                             currentItem = progress.currentItem,

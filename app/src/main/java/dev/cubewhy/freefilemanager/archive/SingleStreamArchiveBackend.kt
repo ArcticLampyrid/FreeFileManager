@@ -6,6 +6,9 @@ import com.github.luben.zstd.ZstdOutputStream
 import dev.cubewhy.freefilemanager.vfs.VfsManager
 import dev.cubewhy.freefilemanager.vfs.VfsUri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorOutputStream
@@ -36,7 +39,13 @@ class SingleStreamArchiveBackend(
     private val algorithm: CompressionAlgorithm? = null,
     private val levelSpec: CompressionLevelSpec? = null,
     private val wrapInput: (InputStream) -> InputStream,
-    private val wrapOutput: ((OutputStream, Int?) -> OutputStream)? = null,
+    private val wrapOutput: ((
+        out: OutputStream,
+        level: Int?,
+        workers: Int,
+        job: Job?,
+        onCommittedBytes: (Long) -> Unit
+    ) -> OutputStream)? = null,
     private val probeUncompressedSize: (File) -> Long = { 0L },
     private val magicMatcher: (ByteArray, Int) -> Boolean = { _, _ -> false }
 ) : ArchiveBackend {
@@ -152,30 +161,61 @@ class SingleStreamArchiveBackend(
         val resolvedLevel = levelSpec?.let { spec ->
             (request.compressionLevel ?: spec.defaultLevel).coerceIn(spec.min, spec.max)
         }
+        val workers = request.workerThreads.coerceIn(1, ArchiveUtils.maxWorkerCount())
+        val isParallelZstd = algorithm == CompressionAlgorithm.ZSTD && workers > 1
 
         val tempFile = File.createTempFile("compress_", ".$primaryExtension", workCacheDir)
         try {
             val totalBytes = source.size.coerceAtLeast(1L)
             var completedBytes = 0L
+            val parentJob = currentCoroutineContext()[Job]
 
             FileOutputStream(tempFile).use { fos ->
-                encoder(BufferedOutputStream(fos, 64 * 1024), resolvedLevel).use { out ->
+                val buffered = ArchiveUtils.cancellableOutputStream(
+                    BufferedOutputStream(fos, 64 * 1024),
+                    parentJob
+                )
+                encoder(buffered, resolvedLevel, workers, parentJob) { committedDelta ->
+                    completedBytes += committedDelta
+                    onProgress(
+                        OperationProgress(
+                            currentItem = source.name,
+                            completedBytes = completedBytes.coerceIn(0L, totalBytes),
+                            totalBytes = totalBytes,
+                            completedItems = 0,
+                            totalItems = 1
+                        )
+                    )
+                }.use { out ->
                     vfsManager.openInputStream(source.uri).use { input ->
                         ArchiveUtils.copyStreamCancellable(input, out) { delta ->
-                            completedBytes += delta
-                            onProgress(
-                                OperationProgress(
-                                    currentItem = source.name,
-                                    completedBytes = completedBytes,
-                                    totalBytes = totalBytes,
-                                    completedItems = 0,
-                                    totalItems = 1
+                            if (!isParallelZstd) {
+                                completedBytes += delta
+                                onProgress(
+                                    OperationProgress(
+                                        currentItem = source.name,
+                                        completedBytes = completedBytes.coerceIn(0L, totalBytes),
+                                        totalBytes = totalBytes,
+                                        completedItems = 0,
+                                        totalItems = 1
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                 }
             }
+
+            currentCoroutineContext().ensureActive()
+            onProgress(
+                OperationProgress(
+                    currentItem = source.name,
+                    completedBytes = totalBytes,
+                    totalBytes = totalBytes,
+                    completedItems = 1,
+                    totalItems = 1
+                )
+            )
 
             ArchiveUtils.writeFileToVfsWithOptionalSplit(
                 sourceFile = tempFile,
@@ -224,7 +264,7 @@ class SingleStreamArchiveBackend(
             algorithm = CompressionAlgorithm.GZIP,
             levelSpec = CompressionLevelSpec(min = 1, max = 9, defaultLevel = 7),
             wrapInput = { GzipCompressorInputStream(it) },
-            wrapOutput = { out, level ->
+            wrapOutput = { out, level, _, _, _ ->
                 GzipCompressorOutputStream(
                     out,
                     GzipParameters().apply { compressionLevel = level ?: 7 }
@@ -242,7 +282,20 @@ class SingleStreamArchiveBackend(
             algorithm = CompressionAlgorithm.ZSTD,
             levelSpec = CompressionLevelSpec(min = 1, max = 19, defaultLevel = 15),
             wrapInput = { ZstdInputStream(it) },
-            wrapOutput = { out, level -> ZstdOutputStream(out, level ?: 15) },
+            wrapOutput = { out, level, workers, job, onCommittedBytes ->
+                val resolvedLevel = level ?: 15
+                if (workers > 1) {
+                    ParallelZstdOutputStream(
+                        delegate = out,
+                        level = resolvedLevel,
+                        workers = workers,
+                        job = job,
+                        onChunkCommitted = onCommittedBytes
+                    )
+                } else {
+                    ZstdOutputStream(out, resolvedLevel)
+                }
+            },
             probeUncompressedSize = { file ->
                 val header = ByteArray(18)
                 val read = FileInputStream(file).use { it.read(header) }
@@ -264,7 +317,7 @@ class SingleStreamArchiveBackend(
             algorithm = CompressionAlgorithm.XZ,
             levelSpec = CompressionLevelSpec(min = 1, max = 9, defaultLevel = 7),
             wrapInput = { XZCompressorInputStream(it) },
-            wrapOutput = { out, level -> XZOutputStream(out, createSafeLzma2Options(level ?: 7)) },
+            wrapOutput = { out, level, _, _, _ -> XZOutputStream(out, createSafeLzma2Options(level ?: 7)) },
             magicMatcher = { h, len -> ArchiveUtils.hasPrefix(h, len, 0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00) }
         )
 
@@ -276,7 +329,7 @@ class SingleStreamArchiveBackend(
             algorithm = CompressionAlgorithm.BZIP2,
             levelSpec = CompressionLevelSpec(min = 1, max = 9, defaultLevel = 7),
             wrapInput = { BZip2CompressorInputStream(it, true) },
-            wrapOutput = { out, level -> BZip2CompressorOutputStream(out, level ?: 7) },
+            wrapOutput = { out, level, _, _, _ -> BZip2CompressorOutputStream(out, level ?: 7) },
             magicMatcher = { h, len -> ArchiveUtils.hasPrefix(h, len, 0x42, 0x5A, 0x68) }
         )
 
@@ -288,7 +341,7 @@ class SingleStreamArchiveBackend(
             algorithm = CompressionAlgorithm.LZ4,
             levelSpec = null,
             wrapInput = { FramedLZ4CompressorInputStream(it, true) },
-            wrapOutput = { out, _ -> FramedLZ4CompressorOutputStream(out) },
+            wrapOutput = { out, _, _, _, _ -> FramedLZ4CompressorOutputStream(out) },
             magicMatcher = { h, len -> ArchiveUtils.hasPrefix(h, len, 0x04, 0x22, 0x4D, 0x18) }
         )
 

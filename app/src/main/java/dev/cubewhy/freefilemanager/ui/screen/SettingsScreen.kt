@@ -1,6 +1,19 @@
 package dev.cubewhy.freefilemanager.ui.screen
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,6 +46,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,6 +58,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,9 +69,11 @@ import dev.cubewhy.freefilemanager.ui.components.DirectoryPickerRoot
 import dev.cubewhy.freefilemanager.ui.components.PredictiveBackContainer
 import dev.cubewhy.freefilemanager.ui.state.BackButtonBehavior
 import dev.cubewhy.freefilemanager.ui.state.PaneSide
+import dev.cubewhy.freefilemanager.util.performTickHapticFeedback
 import dev.cubewhy.freefilemanager.vfs.VfsManager
 import dev.cubewhy.freefilemanager.vfs.VfsUri
 import dev.cubewhy.freefilemanager.vfs.remote.KnownSshHost
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,6 +93,9 @@ fun SettingsScreen(
     backButtonBehavior: BackButtonBehavior,
     storageRoots: List<DirectoryPickerRoot> = emptyList(),
     remoteSearchEnabled: Boolean,
+    multithreadedCompression: Boolean,
+    compressionThreads: Int,
+    maxCompressionThreads: Int,
     knownSshHosts: List<KnownSshHost>,
     onRemoveKnownSshHost: (String) -> Unit,
     onClearKnownSshHosts: () -> Unit,
@@ -88,6 +108,8 @@ fun SettingsScreen(
     onToggleAutoBackupOnSave: (Boolean) -> Unit,
     onToggleAutoBackupOnRemote: (Boolean) -> Unit,
     onToggleRemoteSearch: (Boolean) -> Unit,
+    onToggleMultithreadedCompression: (Boolean) -> Unit,
+    onSetCompressionThreads: (Int) -> Unit,
     onSelectBackButtonBehavior: (BackButtonBehavior) -> Unit,
     onCheckForUpdates: () -> Unit,
     onBack: () -> Unit
@@ -449,6 +471,122 @@ fun SettingsScreen(
                     checked = remoteSearchEnabled,
                     onCheckedChange = onToggleRemoteSearch
                 )
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+            Text(
+                text = stringResource(R.string.settings_compression_section),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleMultithreadedCompression(!multithreadedCompression) }
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.settings_multithreaded_compression_title),
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.settings_multithreaded_compression_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = multithreadedCompression,
+                    onCheckedChange = onToggleMultithreadedCompression
+                )
+            }
+
+            if (maxCompressionThreads >= 2) {
+                val haptic = LocalHapticFeedback.current
+                val clampedThreads = compressionThreads.coerceIn(2, maxCompressionThreads)
+
+                AnimatedVisibility(
+                    visible = multithreadedCompression,
+                    enter = expandVertically(
+                        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+                        expandFrom = Alignment.Top
+                    ) + fadeIn(animationSpec = tween(durationMillis = 120)),
+                    exit = shrinkVertically(
+                        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+                        shrinkTowards = Alignment.Top
+                    ) + fadeOut(animationSpec = tween(durationMillis = 100))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, bottom = 8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_compression_threads_title),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            AnimatedContent(
+                                targetState = clampedThreads,
+                                transitionSpec = {
+                                    val direction = if (targetState >= initialState) 1 else -1
+                                    (slideInVertically(
+                                        animationSpec = tween(
+                                            durationMillis = 160,
+                                            easing = FastOutSlowInEasing
+                                        )
+                                    ) { fullHeight -> direction * fullHeight } +
+                                            fadeIn(animationSpec = tween(durationMillis = 140)))
+                                        .togetherWith(
+                                            slideOutVertically(
+                                                animationSpec = tween(
+                                                    durationMillis = 160,
+                                                    easing = FastOutSlowInEasing
+                                                )
+                                            ) { fullHeight -> -direction * fullHeight } +
+                                                    fadeOut(animationSpec = tween(durationMillis = 120))
+                                        )
+                                        .using(SizeTransform(clip = true))
+                                },
+                                label = "compression_threads_text"
+                            ) { count ->
+                                Text(
+                                    text = stringResource(
+                                        R.string.settings_compression_threads_value,
+                                        count
+                                    ),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        Slider(
+                            value = clampedThreads.toFloat(),
+                            onValueChange = { raw ->
+                                val nextThreads = raw.roundToInt().coerceIn(2, maxCompressionThreads)
+                                if (nextThreads != clampedThreads) {
+                                    haptic.performTickHapticFeedback()
+                                    onSetCompressionThreads(nextThreads)
+                                }
+                            },
+                            valueRange = 2f..maxCompressionThreads.toFloat(),
+                            steps = (maxCompressionThreads - 3).coerceAtLeast(0),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))

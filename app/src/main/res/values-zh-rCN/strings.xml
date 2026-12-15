@@ -570,4 +570,9 @@
     <string name="compress_level_normal">标准</string>
     <string name="compress_level_high">高</string>
     <string name="compress_level_max">极限</string>
+    <string name="settings_compression_section">压缩</string>
+    <string name="settings_multithreaded_compression_title">多线程压缩</string>
+    <string name="settings_multithreaded_compression_desc">在支持的格式（如 ZIP 和 Zstandard）中使用多线程并行压缩以提升速度。</string>
+    <string name="settings_compression_threads_title">工作线程数</string>
+    <string name="settings_compression_threads_value">%1$d 线程</string>
 </resources>

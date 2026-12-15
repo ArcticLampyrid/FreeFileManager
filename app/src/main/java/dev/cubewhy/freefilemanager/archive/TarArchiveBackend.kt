@@ -5,6 +5,7 @@ import com.github.luben.zstd.ZstdOutputStream
 import dev.cubewhy.freefilemanager.vfs.VfsManager
 import dev.cubewhy.freefilemanager.vfs.VfsUri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -184,14 +185,50 @@ class TarArchiveBackend(private val cacheDir: File) : ArchiveBackend {
                 (request.compressionLevel ?: spec.defaultLevel).coerceIn(spec.min, spec.max)
             }
 
+            val parentJob = currentCoroutineContext()[Job]
+            val zstdWorkers = if (request.algorithm == CompressionAlgorithm.ZSTD) {
+                request.workerThreads.coerceIn(1, ArchiveUtils.maxWorkerCount())
+            } else {
+                1
+            }
+            val isParallelZstd = zstdWorkers > 1
+            val safeTotalBytes = totalBytes.coerceAtLeast(1L)
+            var currentItemName = items.firstOrNull()?.first?.name.orEmpty()
+
             FileOutputStream(tempFile).use { fos ->
-                val buffered = BufferedOutputStream(fos, 64 * 1024)
+                val buffered = ArchiveUtils.cancellableOutputStream(
+                    BufferedOutputStream(fos, 64 * 1024),
+                    parentJob
+                )
                 val compressed = when (request.algorithm) {
                     CompressionAlgorithm.GZIP -> GzipCompressorOutputStream(
                         buffered,
                         GzipParameters().apply { compressionLevel = level ?: 7 }
                     )
-                    CompressionAlgorithm.ZSTD -> ZstdOutputStream(buffered, level ?: 15)
+                    CompressionAlgorithm.ZSTD -> {
+                        val resolvedLevel = level ?: 15
+                        if (isParallelZstd) {
+                            ParallelZstdOutputStream(
+                                delegate = buffered,
+                                level = resolvedLevel,
+                                workers = zstdWorkers,
+                                job = parentJob,
+                                onChunkCommitted = {
+                                    onProgress(
+                                        OperationProgress(
+                                            currentItem = currentItemName,
+                                            completedBytes = processedBytes.coerceIn(0L, safeTotalBytes),
+                                            totalBytes = safeTotalBytes,
+                                            completedItems = processedItems,
+                                            totalItems = items.size
+                                        )
+                                    )
+                                }
+                            )
+                        } else {
+                            ZstdOutputStream(buffered, resolvedLevel)
+                        }
+                    }
                     CompressionAlgorithm.LZ4 -> FramedLZ4CompressorOutputStream(buffered)
                     CompressionAlgorithm.BZIP2 -> BZip2CompressorOutputStream(buffered, level ?: 7)
                     CompressionAlgorithm.XZ -> XZOutputStream(
@@ -205,6 +242,7 @@ class TarArchiveBackend(private val cacheDir: File) : ArchiveBackend {
                     tar.setBigNumberMode(TarArchiveOutputStream.BIGNUMBER_POSIX)
                     for ((node, relPath) in items) {
                         currentCoroutineContext().ensureActive()
+                        currentItemName = node.name
                         if (node.isDirectory) {
                             tar.putArchiveEntry(TarArchiveEntry(relPath))
                             tar.closeArchiveEntry()
@@ -218,15 +256,17 @@ class TarArchiveBackend(private val cacheDir: File) : ArchiveBackend {
                             vfsManager.openInputStream(node.uri).use { input ->
                                 ArchiveUtils.copyStreamCancellable(input, tar) { delta ->
                                     processedBytes += delta
-                                    onProgress(
-                                        OperationProgress(
-                                            currentItem = node.name,
-                                            completedBytes = processedBytes,
-                                            totalBytes = totalBytes.coerceAtLeast(1L),
-                                            completedItems = processedItems,
-                                            totalItems = items.size
+                                    if (!isParallelZstd) {
+                                        onProgress(
+                                            OperationProgress(
+                                                currentItem = node.name,
+                                                completedBytes = processedBytes.coerceIn(0L, safeTotalBytes),
+                                                totalBytes = safeTotalBytes,
+                                                completedItems = processedItems,
+                                                totalItems = items.size
+                                            )
                                         )
-                                    )
+                                    }
                                 }
                             }
                             tar.closeArchiveEntry()
@@ -235,6 +275,17 @@ class TarArchiveBackend(private val cacheDir: File) : ArchiveBackend {
                     }
                 }
             }
+
+            currentCoroutineContext().ensureActive()
+            onProgress(
+                OperationProgress(
+                    currentItem = currentItemName,
+                    completedBytes = safeTotalBytes,
+                    totalBytes = safeTotalBytes,
+                    completedItems = items.size,
+                    totalItems = items.size
+                )
+            )
 
             ArchiveUtils.writeFileToVfsWithOptionalSplit(
                 sourceFile = tempFile,

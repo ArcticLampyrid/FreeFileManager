@@ -13,6 +13,7 @@ import dev.cubewhy.freefilemanager.R
 import dev.cubewhy.freefilemanager.archive.ArchiveBackend
 import dev.cubewhy.freefilemanager.archive.ArchivePasswordCancelledException
 import dev.cubewhy.freefilemanager.archive.ArchivePasswordManager
+import dev.cubewhy.freefilemanager.archive.ArchiveUtils
 import dev.cubewhy.freefilemanager.archive.CompressionAlgorithm
 import dev.cubewhy.freefilemanager.archive.CompressionRequest
 import dev.cubewhy.freefilemanager.archive.ExternalArchiveResolver
@@ -218,7 +219,10 @@ data class FileManagerUiState(
     val customSuPath: String = "",
     val autoBackupOnSave: Boolean = false,
     val autoBackupOnRemote: Boolean = false,
-    val remoteSearchEnabled: Boolean = true
+    val remoteSearchEnabled: Boolean = true,
+    val multithreadedCompression: Boolean = true,
+    val maxCompressionThreads: Int = ArchiveUtils.maxWorkerCount(),
+    val compressionThreads: Int = ArchiveUtils.defaultWorkerCount()
 ) {
     val orderedExternalStorages: List<ExternalStorageEntry>
         get() {
@@ -364,6 +368,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 .getOrDefault(BackButtonBehavior.HISTORY_STACK)
         }
 
+        val maxThreads = ArchiveUtils.maxWorkerCount()
+        val savedThreads = settingsPrefs.getInt(KEY_COMPRESSION_THREADS, maxThreads)
+            .coerceIn(if (maxThreads >= 2) 2 else 1, maxThreads)
+
         _uiState = MutableStateFlow(
             FileManagerUiState(
                 leftPane = PaneState(uri = savedLeftHome, instanceId = 0),
@@ -384,6 +392,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 autoBackupOnSave = autoBackupOnSave,
                 autoBackupOnRemote = autoBackupOnRemote,
                 remoteSearchEnabled = settingsPrefs.getBoolean(KEY_REMOTE_SEARCH, true),
+                multithreadedCompression = settingsPrefs.getBoolean(KEY_MULTITHREADED_COMPRESSION, true),
+                maxCompressionThreads = maxThreads,
+                compressionThreads = savedThreads,
             )
         )
         uiState = _uiState.asStateFlow()
@@ -402,6 +413,19 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         if (_uiState.value.autoCheckUpdates) {
             checkForUpdates(manual = false)
         }
+    }
+
+    fun setMultithreadedCompression(enabled: Boolean) {
+        settingsPrefs.edit { putBoolean(KEY_MULTITHREADED_COMPRESSION, enabled) }
+        _uiState.update { it.copy(multithreadedCompression = enabled) }
+    }
+
+    fun setCompressionThreads(threads: Int) {
+        val maxThreads = _uiState.value.maxCompressionThreads
+        val minThreads = if (maxThreads >= 2) 2 else 1
+        val clamped = threads.coerceIn(minThreads, maxThreads)
+        settingsPrefs.edit { putInt(KEY_COMPRESSION_THREADS, clamped) }
+        _uiState.update { it.copy(compressionThreads = clamped) }
     }
 
     fun setRemoteSearchEnabled(enabled: Boolean) {
@@ -2706,8 +2730,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         password: String?,
         splitSizeBytes: Long?
     ) {
+        val state = _uiState.value
         if (targets.isEmpty() || name.isBlank() || !backend.capabilities.canCompress) return
-        val targetDir = _uiState.value.paneState(side).uri
+        val targetDir = state.paneState(side).uri
         dismissDialog()
         exitMultiSelect()
         if (!vfsManager.isWritable(targetDir)) {
@@ -2715,12 +2740,18 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         val app = getApplication<Application>()
+        val workers = if (state.multithreadedCompression) {
+            state.compressionThreads.coerceIn(1, state.maxCompressionThreads)
+        } else {
+            1
+        }
         val request = CompressionRequest(
             sources = targets,
             targetDir = targetDir,
             baseName = name.trim(),
             algorithm = algorithm,
             compressionLevel = compressionLevel,
+            workerThreads = workers,
             password = password,
             splitSizeBytes = splitSizeBytes,
             conflictSession = ConflictSession()
@@ -2961,5 +2992,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         private const val KEY_AUTO_BACKUP_ON_REMOTE = "auto_backup_on_remote"
         const val KEY_BACK_BUTTON_BEHAVIOR = "back_button_behavior"
         private const val KEY_REMOTE_SEARCH = "remote_search_enabled"
+        private const val KEY_MULTITHREADED_COMPRESSION = "multithreaded_compression"
+        private const val KEY_COMPRESSION_THREADS = "compression_threads"
     }
 }

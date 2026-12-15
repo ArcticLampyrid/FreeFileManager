@@ -5,21 +5,28 @@ import android.system.OsConstants
 import dev.cubewhy.freefilemanager.vfs.VfsManager
 import dev.cubewhy.freefilemanager.vfs.VfsUri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import me.zhanghai.android.libarchive.Archive
 import me.zhanghai.android.libarchive.ArchiveEntry
 import me.zhanghai.android.libarchive.ArchiveException
+import org.apache.commons.compress.archivers.zip.ParallelScatterZipCreator
 import org.apache.commons.compress.archivers.zip.UnsupportedZipFeatureException
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
 import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream
 import org.apache.commons.compress.archivers.zip.ZipSplitReadOnlySeekableByteChannel
+import org.apache.commons.compress.parallel.FileBasedScatterGatherBackingStore
+import org.apache.commons.compress.parallel.ScatterGatherBackingStoreSupplier
 import org.apache.commons.compress.utils.MultiReadOnlySeekableByteChannel
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.FilterInputStream
+import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
@@ -28,6 +35,12 @@ import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipException
 import org.apache.commons.compress.archivers.zip.ZipFile as CommonsZipFile
 
@@ -475,111 +488,45 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
 
         try {
             val (items, totalBytes) = ArchiveUtils.collectFiles(vfsManager, request.sources)
-            var processedBytes = 0L
-            var processedItems = 0
-
             val password = request.password?.takeIf { it.isNotEmpty() }
             val levelSpec = compressionLevelSpec(request.algorithm)
             val level = levelSpec?.let { spec ->
                 (request.compressionLevel ?: spec.defaultLevel).coerceIn(spec.min, spec.max)
+            } ?: 7
+
+            val workerCount = request.workerThreads.coerceIn(1, ArchiveUtils.maxWorkerCount())
+            val fileCount = items.count { !it.first.isDirectory }
+            val canRunParallel = workerCount > 1 &&
+                    password == null &&
+                    fileCount > 1 &&
+                    request.sources.all { it.uri.scheme == VfsUri.SCHEME_LOCAL }
+
+            if (canRunParallel) {
+                compressParallel(
+                    outZipFile = outZipFile,
+                    workDir = workDir,
+                    items = items,
+                    totalBytes = totalBytes,
+                    algorithm = request.algorithm,
+                    compressionLevel = level,
+                    workerCount = workerCount,
+                    vfsManager = vfsManager,
+                    onProgress = onProgress
+                )
+            } else {
+                compressSingleThreaded(
+                    outZipFile = outZipFile,
+                    items = items,
+                    totalBytes = totalBytes,
+                    algorithm = request.algorithm,
+                    compressionLevel = if (levelSpec != null) level else null,
+                    password = password,
+                    vfsManager = vfsManager,
+                    onProgress = onProgress
+                )
             }
 
-            val pfd = ParcelFileDescriptor.open(
-                outZipFile,
-                ParcelFileDescriptor.MODE_CREATE or
-                        ParcelFileDescriptor.MODE_TRUNCATE or
-                        ParcelFileDescriptor.MODE_WRITE_ONLY
-            )
-            val archive = Archive.writeNew()
-            try {
-                Archive.writeSetFormatZip(archive)
-
-                val options = buildList {
-                    when (request.algorithm) {
-                        CompressionAlgorithm.STORE -> add("zip:compression=store")
-                        else -> {
-                            add("zip:compression=deflate")
-                            if (level != null) {
-                                add("zip:compression-level=$level")
-                            }
-                        }
-                    }
-                    if (password != null) {
-                        add("zip:encryption=aes256")
-                    }
-                }.joinToString(",")
-                Archive.writeSetOptions(archive, options.toByteArray(StandardCharsets.UTF_8))
-
-                if (password != null) {
-                    Archive.writeSetPassphrase(
-                        archive,
-                        password.toByteArray(StandardCharsets.UTF_8)
-                    )
-                }
-
-                Archive.writeOpenFd(archive, pfd.fd)
-
-                val buffer = ByteArray(WRITE_BUFFER_SIZE)
-                val byteBuffer = ByteBuffer.wrap(buffer)
-
-                for ((node, relPath) in items) {
-                    currentCoroutineContext().ensureActive()
-                    val entry = ArchiveEntry.new2(archive)
-                    try {
-                        val entryPath =
-                            if (node.isDirectory) "${relPath.trimEnd('/')}/" else relPath
-                        ArchiveEntry.setPathnameUtf8(entry, entryPath)
-                        ArchiveEntry.setFiletype(
-                            entry,
-                            if (node.isDirectory) OsConstants.S_IFDIR else OsConstants.S_IFREG
-                        )
-                        ArchiveEntry.setPerm(
-                            entry,
-                            if (node.isDirectory) 0b111101101 else 0b110100100 // 0755 / 0644
-                        )
-                        ArchiveEntry.setMtime(entry, System.currentTimeMillis() / 1000L, 0L)
-                        if (!node.isDirectory) {
-                            ArchiveEntry.setSize(entry, node.size.coerceAtLeast(0L))
-                        }
-
-                        Archive.writeHeader(archive, entry)
-
-                        if (!node.isDirectory) {
-                            vfsManager.openInputStream(node.uri).use { input ->
-                                while (true) {
-                                    currentCoroutineContext().ensureActive()
-                                    val read = input.read(buffer)
-                                    if (read <= 0) break
-                                    byteBuffer.clear()
-                                    byteBuffer.limit(read)
-                                    while (byteBuffer.hasRemaining()) {
-                                        Archive.writeData(archive, byteBuffer)
-                                    }
-
-                                    processedBytes += read
-                                    onProgress(
-                                        OperationProgress(
-                                            currentItem = node.name,
-                                            completedBytes = processedBytes,
-                                            totalBytes = totalBytes.coerceAtLeast(1L),
-                                            completedItems = processedItems,
-                                            totalItems = items.size
-                                        )
-                                    )
-                                }
-                            }
-                        }
-                    } finally {
-                        ArchiveEntry.free(entry)
-                    }
-                    processedItems++
-                }
-
-                Archive.writeClose(archive)
-            } finally {
-                runCatching { Archive.writeFree(archive) }
-                runCatching { pfd.close() }
-            }
+            currentCoroutineContext().ensureActive()
 
             ArchiveUtils.writeFileToVfsWithOptionalSplit(
                 sourceFile = outZipFile,
@@ -591,6 +538,364 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
             )
         } finally {
             workDir.deleteRecursively()
+        }
+    }
+
+    private suspend fun compressParallel(
+        outZipFile: File,
+        workDir: File,
+        items: List<Pair<dev.cubewhy.freefilemanager.vfs.VfsNode, String>>,
+        totalBytes: Long,
+        algorithm: CompressionAlgorithm,
+        compressionLevel: Int,
+        workerCount: Int,
+        vfsManager: VfsManager,
+        onProgress: (OperationProgress) -> Unit
+    ) {
+        val parentJob = currentCoroutineContext()[Job]
+        val cancelled = AtomicBoolean(false)
+        val activeStreams = ConcurrentHashMap.newKeySet<InputStream>()
+        val scatterFiles = ConcurrentHashMap.newKeySet<File>()
+
+        val processedBytes = AtomicLong(0L)
+        val completedItems = AtomicInteger(0)
+        val lastProgressMs = AtomicLong(0L)
+        val progressLock = Any()
+
+        val safeTotalBytes = totalBytes.coerceAtLeast(1L)
+        // Reserve 85% for parallel entry compression and 15% for final archive assembly
+        val compressionBudgetBytes = ((safeTotalBytes * 85L) / 100L).coerceAtLeast(1L)
+        val mergeBudgetBytes = (safeTotalBytes - compressionBudgetBytes).coerceAtLeast(0L)
+        val totalItemsCount = items.size
+
+        val executor = Executors.newFixedThreadPool(workerCount) { runnable ->
+            Thread(runnable, "zip-compress-worker").apply { isDaemon = true }
+        }
+
+        val cancellationHandle = parentJob?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                cancelled.set(true)
+                executor.shutdownNow()
+                activeStreams.forEach { stream ->
+                    runCatching { stream.close() }
+                }
+            }
+        }
+
+        val backingStoreSupplier = ScatterGatherBackingStoreSupplier {
+            val scatterFile = File.createTempFile("scatter_", ".tmp", workDir)
+            scatterFiles.add(scatterFile)
+            FileBasedScatterGatherBackingStore(scatterFile)
+        }
+        val zipMethod = if (algorithm == CompressionAlgorithm.STORE) {
+            ZipArchiveEntry.STORED
+        } else {
+            ZipArchiveEntry.DEFLATED
+        }
+        val effectiveLevel = if (algorithm == CompressionAlgorithm.STORE) {
+            0
+        } else {
+            compressionLevel.coerceIn(1, 9)
+        }
+
+        val creator = ParallelScatterZipCreator(executor, backingStoreSupplier, effectiveLevel)
+
+        fun emitCompressionProgress(itemName: String, force: Boolean = false) {
+            if (cancelled.get()) return
+            val now = System.currentTimeMillis()
+            val prev = lastProgressMs.get()
+            if (!force && now - prev < 50L) return
+            if (!force && !lastProgressMs.compareAndSet(prev, now)) return
+            synchronized(progressLock) {
+                if (cancelled.get()) return
+                val rawDone = processedBytes.get().coerceIn(0L, safeTotalBytes)
+                val scaledDone = ((rawDone * compressionBudgetBytes) / safeTotalBytes)
+                    .coerceIn(0L, compressionBudgetBytes)
+                onProgress(
+                    OperationProgress(
+                        currentItem = itemName,
+                        completedBytes = scaledDone,
+                        totalBytes = safeTotalBytes,
+                        completedItems = completedItems.get().coerceIn(0, totalItemsCount),
+                        totalItems = totalItemsCount
+                    )
+                )
+            }
+        }
+
+        try {
+            for ((node, relPath) in items) {
+                currentCoroutineContext().ensureActive()
+                val entryPath = if (node.isDirectory) "${relPath.trimEnd('/')}/" else relPath
+                val mtime = node.lastModified.takeIf { it > 0L } ?: System.currentTimeMillis()
+
+                if (node.isDirectory) {
+                    val dirEntry = ZipArchiveEntry(entryPath).apply {
+                        method = ZipArchiveEntry.STORED
+                        size = 0L
+                        crc = 0L
+                        time = mtime
+                    }
+                    creator.addArchiveEntry(dirEntry) {
+                        if (cancelled.get() || Thread.currentThread().isInterrupted) {
+                            throw IOException("Compression cancelled")
+                        }
+                        completedItems.incrementAndGet()
+                        ByteArrayInputStream(ByteArray(0))
+                    }
+                } else {
+                    val fileEntry = ZipArchiveEntry(entryPath).apply {
+                        method = zipMethod
+                        time = mtime
+                    }
+                    creator.addArchiveEntry(fileEntry) {
+                        if (cancelled.get() || Thread.currentThread().isInterrupted) {
+                            throw IOException("Compression cancelled")
+                        }
+                        val rawStream = runBlocking { vfsManager.openInputStream(node.uri) }
+                        if (cancelled.get()) {
+                            runCatching { rawStream.close() }
+                            throw IOException("Compression cancelled")
+                        }
+                        activeStreams.add(rawStream)
+                        object : FilterInputStream(rawStream) {
+                            override fun read(): Int {
+                                if (cancelled.get() || Thread.currentThread().isInterrupted) {
+                                    throw IOException("Compression cancelled")
+                                }
+                                val b = super.read()
+                                if (b >= 0) {
+                                    processedBytes.addAndGet(1L)
+                                    emitCompressionProgress(node.name)
+                                }
+                                return b
+                            }
+
+                            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                                if (cancelled.get() || Thread.currentThread().isInterrupted) {
+                                    throw IOException("Compression cancelled")
+                                }
+                                val count = super.read(b, off, len)
+                                if (count > 0) {
+                                    processedBytes.addAndGet(count.toLong())
+                                    emitCompressionProgress(node.name)
+                                }
+                                return count
+                            }
+
+                            override fun close() {
+                                activeStreams.remove(rawStream)
+                                try {
+                                    super.close()
+                                } finally {
+                                    completedItems.incrementAndGet()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            currentCoroutineContext().ensureActive()
+
+            val lastItemName = items.lastOrNull()?.first?.name.orEmpty()
+            val writtenMergeBytes = AtomicLong(0L)
+            val estimatedMergedBytes = AtomicLong(0L)
+
+            val countingOut = object : FilterOutputStream(FileOutputStream(outZipFile)) {
+                override fun write(b: Int) {
+                    if (cancelled.get()) throw IOException("Compression cancelled")
+                    out.write(b)
+                    reportMergeProgress(1L)
+                }
+
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    if (cancelled.get()) throw IOException("Compression cancelled")
+                    out.write(b, off, len)
+                    if (len > 0) {
+                        reportMergeProgress(len.toLong())
+                    }
+                }
+
+                private fun reportMergeProgress(delta: Long) {
+                    if (mergeBudgetBytes <= 0L || cancelled.get()) return
+                    val merged = writtenMergeBytes.addAndGet(delta)
+                    val now = System.currentTimeMillis()
+                    val prev = lastProgressMs.get()
+                    if (now - prev < 50L || !lastProgressMs.compareAndSet(prev, now)) return
+
+                    var expectedTotal = estimatedMergedBytes.get()
+                    if (expectedTotal <= 0L) {
+                        val scatterSum = scatterFiles.sumOf { it.length().coerceAtLeast(0L) }
+                        expectedTotal = (scatterSum + items.size * 128L).coerceAtLeast(1L)
+                        estimatedMergedBytes.compareAndSet(0L, expectedTotal)
+                        expectedTotal = estimatedMergedBytes.get()
+                    }
+                    val mergeRatio = (merged.toDouble() / expectedTotal.toDouble()).coerceIn(0.0, 0.99)
+                    val reported = compressionBudgetBytes + (mergeBudgetBytes * mergeRatio).toLong()
+                    synchronized(progressLock) {
+                        if (cancelled.get()) return
+                        onProgress(
+                            OperationProgress(
+                                currentItem = lastItemName,
+                                completedBytes = reported.coerceIn(compressionBudgetBytes, safeTotalBytes),
+                                totalBytes = safeTotalBytes,
+                                completedItems = totalItemsCount,
+                                totalItems = totalItemsCount
+                            )
+                        )
+                    }
+                }
+            }
+
+            ZipArchiveOutputStream(countingOut).use { zipOut ->
+                zipOut.encoding = StandardCharsets.UTF_8.name()
+                zipOut.setUseLanguageEncodingFlag(true)
+                zipOut.setCreateUnicodeExtraFields(
+                    ZipArchiveOutputStream.UnicodeExtraFieldPolicy.NOT_ENCODEABLE
+                )
+                zipOut.setFallbackToUTF8(true)
+                zipOut.setLevel(effectiveLevel)
+                zipOut.setMethod(zipMethod)
+                creator.writeTo(zipOut)
+            }
+
+            currentCoroutineContext().ensureActive()
+
+            onProgress(
+                OperationProgress(
+                    currentItem = lastItemName,
+                    completedBytes = safeTotalBytes,
+                    totalBytes = safeTotalBytes,
+                    completedItems = totalItemsCount,
+                    totalItems = totalItemsCount
+                )
+            )
+        } catch (e: ExecutionException) {
+            currentCoroutineContext().ensureActive()
+            val cause = e.cause
+            if (cause is IOException) throw cause
+            throw IOException(cause?.message ?: "Parallel ZIP compression failed", cause ?: e)
+        } catch (t: Throwable) {
+            currentCoroutineContext().ensureActive()
+            throw t
+        } finally {
+            cancellationHandle?.dispose()
+            executor.shutdownNow()
+            activeStreams.forEach { stream ->
+                runCatching { stream.close() }
+            }
+        }
+    }
+
+    private suspend fun compressSingleThreaded(
+        outZipFile: File,
+        items: List<Pair<dev.cubewhy.freefilemanager.vfs.VfsNode, String>>,
+        totalBytes: Long,
+        algorithm: CompressionAlgorithm,
+        compressionLevel: Int?,
+        password: String?,
+        vfsManager: VfsManager,
+        onProgress: (OperationProgress) -> Unit
+    ) {
+        var processedBytes = 0L
+        var processedItems = 0
+
+        val pfd = ParcelFileDescriptor.open(
+            outZipFile,
+            ParcelFileDescriptor.MODE_CREATE or
+                    ParcelFileDescriptor.MODE_TRUNCATE or
+                    ParcelFileDescriptor.MODE_WRITE_ONLY
+        )
+        val archive = Archive.writeNew()
+        try {
+            Archive.writeSetFormatZip(archive)
+
+            val options = buildList {
+                when (algorithm) {
+                    CompressionAlgorithm.STORE -> add("zip:compression=store")
+                    else -> {
+                        add("zip:compression=deflate")
+                        if (compressionLevel != null) {
+                            add("zip:compression-level=$compressionLevel")
+                        }
+                    }
+                }
+                if (password != null) {
+                    add("zip:encryption=aes256")
+                }
+            }.joinToString(",")
+            Archive.writeSetOptions(archive, options.toByteArray(StandardCharsets.UTF_8))
+
+            if (password != null) {
+                Archive.writeSetPassphrase(
+                    archive,
+                    password.toByteArray(StandardCharsets.UTF_8)
+                )
+            }
+
+            Archive.writeOpenFd(archive, pfd.fd)
+
+            val buffer = ByteArray(WRITE_BUFFER_SIZE)
+            val byteBuffer = ByteBuffer.wrap(buffer)
+
+            for ((node, relPath) in items) {
+                currentCoroutineContext().ensureActive()
+                val entry = ArchiveEntry.new2(archive)
+                try {
+                    val entryPath =
+                        if (node.isDirectory) "${relPath.trimEnd('/')}/" else relPath
+                    ArchiveEntry.setPathnameUtf8(entry, entryPath)
+                    ArchiveEntry.setFiletype(
+                        entry,
+                        if (node.isDirectory) OsConstants.S_IFDIR else OsConstants.S_IFREG
+                    )
+                    ArchiveEntry.setPerm(
+                        entry,
+                        if (node.isDirectory) 0b111101101 else 0b110100100 // 0755 / 0644
+                    )
+                    ArchiveEntry.setMtime(entry, System.currentTimeMillis() / 1000L, 0L)
+                    if (!node.isDirectory) {
+                        ArchiveEntry.setSize(entry, node.size.coerceAtLeast(0L))
+                    }
+
+                    Archive.writeHeader(archive, entry)
+
+                    if (!node.isDirectory) {
+                        vfsManager.openInputStream(node.uri).use { input ->
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                byteBuffer.clear()
+                                byteBuffer.limit(read)
+                                while (byteBuffer.hasRemaining()) {
+                                    Archive.writeData(archive, byteBuffer)
+                                }
+
+                                processedBytes += read
+                                onProgress(
+                                    OperationProgress(
+                                        currentItem = node.name,
+                                        completedBytes = processedBytes,
+                                        totalBytes = totalBytes.coerceAtLeast(1L),
+                                        completedItems = processedItems,
+                                        totalItems = items.size
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } finally {
+                    ArchiveEntry.free(entry)
+                }
+                processedItems++
+            }
+
+            Archive.writeClose(archive)
+        } finally {
+            runCatching { Archive.writeFree(archive) }
+            runCatching { pfd.close() }
         }
     }
 
