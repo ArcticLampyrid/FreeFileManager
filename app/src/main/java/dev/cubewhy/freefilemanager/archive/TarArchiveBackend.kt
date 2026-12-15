@@ -15,10 +15,13 @@ import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorOutputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream
+import org.apache.commons.compress.compressors.gzip.GzipParameters
 import org.apache.commons.compress.compressors.lz4.FramedLZ4CompressorInputStream
 import org.apache.commons.compress.compressors.lz4.FramedLZ4CompressorOutputStream
 import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
 import org.apache.commons.compress.compressors.xz.XZCompressorOutputStream
+import org.tukaani.xz.LZMA2Options
+import org.tukaani.xz.XZOutputStream
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -147,6 +150,17 @@ class TarArchiveBackend(private val cacheDir: File) : ArchiveBackend {
             else -> "tar"
         }
 
+    override fun compressionLevelSpec(algorithm: CompressionAlgorithm): CompressionLevelSpec? =
+        when (algorithm) {
+            CompressionAlgorithm.GZIP,
+            CompressionAlgorithm.XZ,
+            CompressionAlgorithm.BZIP2 -> CompressionLevelSpec(min = 1, max = 9, defaultLevel = 7)
+            CompressionAlgorithm.ZSTD -> CompressionLevelSpec(min = 1, max = 19, defaultLevel = 15)
+            CompressionAlgorithm.LZ4,
+            CompressionAlgorithm.STORE -> null
+            else -> null
+        }
+
     override suspend fun compress(
         request: CompressionRequest,
         vfsManager: VfsManager,
@@ -165,14 +179,25 @@ class TarArchiveBackend(private val cacheDir: File) : ArchiveBackend {
             var processedBytes = 0L
             var processedItems = 0
 
+            val levelSpec = compressionLevelSpec(request.algorithm)
+            val level = levelSpec?.let { spec ->
+                (request.compressionLevel ?: spec.defaultLevel).coerceIn(spec.min, spec.max)
+            }
+
             FileOutputStream(tempFile).use { fos ->
                 val buffered = BufferedOutputStream(fos, 64 * 1024)
                 val compressed = when (request.algorithm) {
-                    CompressionAlgorithm.GZIP -> GzipCompressorOutputStream(buffered)
-                    CompressionAlgorithm.ZSTD -> ZstdOutputStream(buffered)
+                    CompressionAlgorithm.GZIP -> GzipCompressorOutputStream(
+                        buffered,
+                        GzipParameters().apply { compressionLevel = level ?: 7 }
+                    )
+                    CompressionAlgorithm.ZSTD -> ZstdOutputStream(buffered, level ?: 15)
                     CompressionAlgorithm.LZ4 -> FramedLZ4CompressorOutputStream(buffered)
-                    CompressionAlgorithm.BZIP2 -> BZip2CompressorOutputStream(buffered)
-                    CompressionAlgorithm.XZ -> XZCompressorOutputStream(buffered)
+                    CompressionAlgorithm.BZIP2 -> BZip2CompressorOutputStream(buffered, level ?: 7)
+                    CompressionAlgorithm.XZ -> XZOutputStream(
+                        buffered,
+                        createSafeLzma2Options(level ?: 7)
+                    )
                     else -> buffered
                 }
                 TarArchiveOutputStream(compressed).use { tar ->
@@ -221,6 +246,15 @@ class TarArchiveBackend(private val cacheDir: File) : ArchiveBackend {
             )
         } finally {
             tempFile.delete()
+        }
+    }
+
+    private fun createSafeLzma2Options(level: Int): LZMA2Options {
+        val clamped = level.coerceIn(1, 9)
+        if (clamped <= 7) return LZMA2Options(clamped)
+        return LZMA2Options(7).apply {
+            niceLen = if (clamped == 8) 128 else LZMA2Options.NICE_LEN_MAX
+            depthLimit = if (clamped == 8) 128 else 0
         }
     }
 

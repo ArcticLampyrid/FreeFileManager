@@ -563,4 +563,11 @@
     <string name="compress_password_mismatch">两次输入的密码不一致</string>
     <string name="compress_show_password">显示密码</string>
     <string name="compress_hide_password">隐藏密码</string>
+    <string name="compress_level">压缩级别</string>
+    <string name="compress_level_value">%1$s (%2$d)</string>
+    <string name="compress_level_fastest">最快</string>
+    <string name="compress_level_fast">较快</string>
+    <string name="compress_level_normal">标准</string>
+    <string name="compress_level_high">高</string>
+    <string name="compress_level_max">极限</string>
 </resources>

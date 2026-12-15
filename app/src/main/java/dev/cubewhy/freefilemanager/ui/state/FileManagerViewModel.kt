@@ -2702,6 +2702,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         backend: ArchiveBackend,
         name: String,
         algorithm: CompressionAlgorithm,
+        compressionLevel: Int? = null,
         password: String?,
         splitSizeBytes: Long?
     ) {
@@ -2719,6 +2720,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             targetDir = targetDir,
             baseName = name.trim(),
             algorithm = algorithm,
+            compressionLevel = compressionLevel,
             password = password,
             splitSizeBytes = splitSizeBytes,
             conflictSession = ConflictSession()

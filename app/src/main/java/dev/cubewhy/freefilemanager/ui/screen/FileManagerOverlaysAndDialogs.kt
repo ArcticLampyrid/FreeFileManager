@@ -407,13 +407,14 @@ internal fun FileManagerDialogs(
             defaultName = if (dialog.targets.size == 1) dialog.targets.first().name else "archive",
             backends = viewModel.archiveRegistry.compressibleBackends(dialog.targets),
             onDismiss = { viewModel.dismissDialog() },
-            onConfirm = { backend, name, algorithm, password, splitBytes ->
+            onConfirm = { backend, name, algorithm, compressionLevel, password, splitBytes ->
                 viewModel.compressEntries(
                     side = dialog.pane,
                     targets = dialog.targets,
                     backend = backend,
                     name = name,
                     algorithm = algorithm,
+                    compressionLevel = compressionLevel,
                     password = password,
                     splitSizeBytes = splitBytes
                 )

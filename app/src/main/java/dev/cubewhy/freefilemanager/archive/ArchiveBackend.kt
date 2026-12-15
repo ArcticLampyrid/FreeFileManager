@@ -35,6 +35,20 @@ enum class CompressionAlgorithm(val label: String) {
     LZ4("LZ4"),
 }
 
+data class CompressionLevelSpec(
+    val min: Int,
+    val max: Int,
+    val defaultLevel: Int
+) {
+    init {
+        require(min < max) { "min ($min) must be less than max ($max)" }
+        require(defaultLevel in min..max) { "defaultLevel ($defaultLevel) must be within $min..$max" }
+    }
+
+    val steps: Int
+        get() = (max - min - 1).coerceAtLeast(0)
+}
+
 data class CompressionCapabilities(
     val supportsPassword: Boolean,
     val supportsSplit: Boolean,
@@ -56,6 +70,7 @@ data class CompressionRequest(
     val targetDir: VfsUri,
     val baseName: String,
     val algorithm: CompressionAlgorithm,
+    val compressionLevel: Int? = null,
     val password: String? = null,
     val splitSizeBytes: Long? = null,
     val conflictSession: ConflictSession = ConflictSession()
@@ -74,6 +89,12 @@ interface ArchiveBackend {
     val displayName: String
     val supportedExtensions: Set<String>
     val capabilities: ArchiveCapabilities
+
+    /**
+     * Returns the compression level range and default level for [algorithm],
+     * or null if [algorithm] does not support adjustable compression levels.
+     */
+    fun compressionLevelSpec(algorithm: CompressionAlgorithm): CompressionLevelSpec? = null
 
     /**
      * Returns a non-negative specificity score if [fileName] is recognized by this backend

@@ -451,6 +451,13 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
 
     override fun resolveOutputExtension(algorithm: CompressionAlgorithm): String = "zip"
 
+    override fun compressionLevelSpec(algorithm: CompressionAlgorithm): CompressionLevelSpec? =
+        when (algorithm) {
+            CompressionAlgorithm.DEFLATE -> CompressionLevelSpec(min = 1, max = 9, defaultLevel = 7)
+            CompressionAlgorithm.STORE -> null
+            else -> null
+        }
+
     override suspend fun compress(
         request: CompressionRequest,
         vfsManager: VfsManager,
@@ -472,6 +479,10 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
             var processedItems = 0
 
             val password = request.password?.takeIf { it.isNotEmpty() }
+            val levelSpec = compressionLevelSpec(request.algorithm)
+            val level = levelSpec?.let { spec ->
+                (request.compressionLevel ?: spec.defaultLevel).coerceIn(spec.min, spec.max)
+            }
 
             val pfd = ParcelFileDescriptor.open(
                 outZipFile,
@@ -484,12 +495,15 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
                 Archive.writeSetFormatZip(archive)
 
                 val options = buildList {
-                    add(
-                        when (request.algorithm) {
-                            CompressionAlgorithm.STORE -> "zip:compression=store"
-                            else -> "zip:compression=deflate"
+                    when (request.algorithm) {
+                        CompressionAlgorithm.STORE -> add("zip:compression=store")
+                        else -> {
+                            add("zip:compression=deflate")
+                            if (level != null) {
+                                add("zip:compression-level=$level")
+                            }
                         }
-                    )
+                    }
                     if (password != null) {
                         add("zip:encryption=aes256")
                     }

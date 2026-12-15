@@ -1,6 +1,8 @@
 package dev.cubewhy.freefilemanager.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -8,6 +10,9 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -45,12 +50,15 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,6 +67,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -70,14 +80,17 @@ import androidx.compose.ui.unit.sp
 import dev.cubewhy.freefilemanager.R
 import dev.cubewhy.freefilemanager.archive.ArchiveBackend
 import dev.cubewhy.freefilemanager.archive.CompressionAlgorithm
+import dev.cubewhy.freefilemanager.archive.CompressionLevelSpec
 import dev.cubewhy.freefilemanager.task.ActiveTaskState
 import dev.cubewhy.freefilemanager.ui.state.SortMode
 import dev.cubewhy.freefilemanager.util.ByteSizeFormatter
+import dev.cubewhy.freefilemanager.util.performTickHapticFeedback
 import dev.cubewhy.freefilemanager.vfs.CreatePathCheck
 import dev.cubewhy.freefilemanager.vfs.VfsNode
 import dev.cubewhy.freefilemanager.viewer.FileOpener
 import dev.cubewhy.freefilemanager.viewer.FileOpenerRegistry
 import dev.cubewhy.freefilemanager.viewer.ThumbnailLoader
+import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
@@ -306,6 +319,7 @@ fun CompressDialog(
         backend: ArchiveBackend,
         name: String,
         algorithm: CompressionAlgorithm,
+        compressionLevel: Int?,
         password: String?,
         splitSizeBytes: Long?
     ) -> Unit
@@ -320,16 +334,24 @@ fun CompressDialog(
                 ?: CompressionAlgorithm.STORE
         )
     }
+
+    val caps = selectedBackend.capabilities.compression ?: return
+    val levelSpec = selectedBackend.compressionLevelSpec(selectedAlgorithm)
+    var compressionLevel by remember(selectedBackend, selectedAlgorithm) {
+        mutableIntStateOf(levelSpec?.defaultLevel ?: 0)
+    }
+
     var advancedExpanded by remember { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var splitSizeMb by remember { mutableStateOf("") }
 
-    val caps = selectedBackend.capabilities.compression ?: return
     val hasAdvancedOptions =
-        caps.supportsPassword || caps.supportsSplit || caps.supportedAlgorithms.size > 1
-    // 开启显示密码时跳过确认校验；隐藏密码且输入了内容时要求两次输入一致
+        caps.supportsPassword ||
+                caps.supportsSplit ||
+                caps.supportedAlgorithms.size > 1 ||
+                levelSpec != null
     val isPasswordValid =
         !caps.supportsPassword || passwordVisible || password == confirmPassword
 
@@ -402,23 +424,39 @@ fun CompressDialog(
                             shrinkTowards = Alignment.Top
                         ) + fadeOut(animationSpec = tween(durationMillis = 100))
                     ) {
-                        CompressAdvancedOptions(
-                            supportedAlgorithms = caps.supportedAlgorithms,
-                            selectedAlgorithm = selectedAlgorithm,
-                            onSelectAlgorithm = { selectedAlgorithm = it },
-                            supportsPassword = caps.supportsPassword,
-                            password = password,
-                            onPasswordChange = { password = it },
-                            confirmPassword = confirmPassword,
-                            onConfirmPasswordChange = { confirmPassword = it },
-                            passwordVisible = passwordVisible,
-                            onPasswordVisibleChange = { passwordVisible = it },
-                            supportsSplit = caps.supportsSplit,
-                            splitSizeMb = splitSizeMb,
-                            onSplitSizeChange = { input ->
-                                if (input.all { it.isDigit() }) splitSizeMb = input
-                            }
-                        )
+                        AnimatedVisibility(
+                            visible = advancedExpanded,
+                            enter = expandVertically(
+                                animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+                                expandFrom = Alignment.Top
+                            ) + fadeIn(animationSpec = tween(durationMillis = 120)),
+                            exit = shrinkVertically(
+                                animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+                                shrinkTowards = Alignment.Top
+                            ) + fadeOut(animationSpec = tween(durationMillis = 100))
+                        ) {
+                            CompressAdvancedOptions(
+                                supportedAlgorithms = caps.supportedAlgorithms,
+                                selectedAlgorithm = selectedAlgorithm,
+                                onSelectAlgorithm = { selectedAlgorithm = it },
+                                levelScopeKey = selectedBackend.id to selectedAlgorithm,
+                                levelSpec = levelSpec,
+                                compressionLevel = compressionLevel,
+                                onCompressionLevelChange = { compressionLevel = it },
+                                supportsPassword = caps.supportsPassword,
+                                password = password,
+                                onPasswordChange = { password = it },
+                                confirmPassword = confirmPassword,
+                                onConfirmPasswordChange = { confirmPassword = it },
+                                passwordVisible = passwordVisible,
+                                onPasswordVisibleChange = { passwordVisible = it },
+                                supportsSplit = caps.supportsSplit,
+                                splitSizeMb = splitSizeMb,
+                                onSplitSizeChange = { input ->
+                                    if (input.all { it.isDigit() }) splitSizeMb = input
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -426,13 +464,16 @@ fun CompressDialog(
         confirmButton = {
             TextButton(
                 onClick = {
+                    val resolvedLevel = levelSpec?.let { spec ->
+                        compressionLevel.coerceIn(spec.min, spec.max)
+                    }
                     val pwd = if (caps.supportsPassword && password.isNotEmpty()) password else null
                     val splitBytes = if (caps.supportsSplit) {
                         splitSizeMb.toLongOrNull()?.takeIf { it > 0L }?.times(1024L * 1024L)
                     } else {
                         null
                     }
-                    onConfirm(selectedBackend, name, selectedAlgorithm, pwd, splitBytes)
+                    onConfirm(selectedBackend, name, selectedAlgorithm, resolvedLevel, pwd, splitBytes)
                 },
                 enabled = name.isNotBlank() && isPasswordValid
             ) {
@@ -495,6 +536,10 @@ private fun CompressAdvancedOptions(
     supportedAlgorithms: List<CompressionAlgorithm>,
     selectedAlgorithm: CompressionAlgorithm,
     onSelectAlgorithm: (CompressionAlgorithm) -> Unit,
+    levelScopeKey: Any,
+    levelSpec: CompressionLevelSpec?,
+    compressionLevel: Int,
+    onCompressionLevelChange: (Int) -> Unit,
     supportsPassword: Boolean,
     password: String,
     onPasswordChange: (String) -> Unit,
@@ -540,6 +585,89 @@ private fun CompressAdvancedOptions(
                         )
                     }
                 }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        if (levelSpec != null) {
+            val haptic = LocalHapticFeedback.current
+            val clampedLevel = compressionLevel.coerceIn(levelSpec.min, levelSpec.max)
+
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.compress_level),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    key(levelScopeKey) {
+                        AnimatedContent(
+                            targetState = clampedLevel,
+                            transitionSpec = {
+                                val direction = if (targetState >= initialState) 1 else -1
+                                (slideInVertically(
+                                    animationSpec = tween(
+                                        durationMillis = 160,
+                                        easing = FastOutSlowInEasing
+                                    )
+                                ) { fullHeight -> direction * fullHeight } +
+                                        fadeIn(animationSpec = tween(durationMillis = 140)))
+                                    .togetherWith(
+                                        slideOutVertically(
+                                            animationSpec = tween(
+                                                durationMillis = 160,
+                                                easing = FastOutSlowInEasing
+                                            )
+                                        ) { fullHeight -> -direction * fullHeight } +
+                                                fadeOut(animationSpec = tween(durationMillis = 120))
+                                    )
+                                    .using(SizeTransform(clip = true))
+                            },
+                            label = "compression_level_text"
+                        ) { level ->
+                            val ratio = (level - levelSpec.min).toFloat() /
+                                    (levelSpec.max - levelSpec.min).toFloat()
+                            val tierLabel = when {
+                                level == levelSpec.min || ratio <= 0.15f ->
+                                    stringResource(R.string.compress_level_fastest)
+                                ratio < 0.45f ->
+                                    stringResource(R.string.compress_level_fast)
+                                ratio < 0.70f ->
+                                    stringResource(R.string.compress_level_normal)
+                                level < levelSpec.max ->
+                                    stringResource(R.string.compress_level_high)
+                                else ->
+                                    stringResource(R.string.compress_level_max)
+                            }
+                            Text(
+                                text = stringResource(
+                                    R.string.compress_level_value,
+                                    tierLabel,
+                                    level
+                                ),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+                Slider(
+                    value = clampedLevel.toFloat(),
+                    onValueChange = { raw ->
+                        val nextLevel = raw.roundToInt().coerceIn(levelSpec.min, levelSpec.max)
+                        if (nextLevel != clampedLevel) {
+                            haptic.performTickHapticFeedback()
+                            onCompressionLevelChange(nextLevel)
+                        }
+                    },
+                    valueRange = levelSpec.min.toFloat()..levelSpec.max.toFloat(),
+                    steps = levelSpec.steps,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
             Spacer(modifier = Modifier.height(10.dp))
         }

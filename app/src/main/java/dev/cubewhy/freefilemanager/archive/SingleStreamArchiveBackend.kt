@@ -11,11 +11,13 @@ import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorOutputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream
+import org.apache.commons.compress.compressors.gzip.GzipParameters
 import org.apache.commons.compress.compressors.lz4.FramedLZ4CompressorInputStream
 import org.apache.commons.compress.compressors.lz4.FramedLZ4CompressorOutputStream
 import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
-import org.apache.commons.compress.compressors.xz.XZCompressorOutputStream
 import org.brotli.dec.BrotliInputStream
+import org.tukaani.xz.LZMA2Options
+import org.tukaani.xz.XZOutputStream
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -32,8 +34,9 @@ class SingleStreamArchiveBackend(
     override val supportedExtensions: Set<String> = setOf(primaryExtension),
     private val cacheDir: File? = null,
     private val algorithm: CompressionAlgorithm? = null,
+    private val levelSpec: CompressionLevelSpec? = null,
     private val wrapInput: (InputStream) -> InputStream,
-    private val wrapOutput: ((OutputStream) -> OutputStream)? = null,
+    private val wrapOutput: ((OutputStream, Int?) -> OutputStream)? = null,
     private val probeUncompressedSize: (File) -> Long = { 0L },
     private val magicMatcher: (ByteArray, Int) -> Boolean = { _, _ -> false }
 ) : ArchiveBackend {
@@ -53,6 +56,9 @@ class SingleStreamArchiveBackend(
             null
         }
     )
+
+    override fun compressionLevelSpec(algorithm: CompressionAlgorithm): CompressionLevelSpec? =
+        if (algorithm == this.algorithm) levelSpec else null
 
     override fun matchFileNameScore(fileName: String): Int {
         val candidate = ArchiveUtils.stripNumericVolumeSuffix(fileName) ?: fileName
@@ -143,13 +149,17 @@ class SingleStreamArchiveBackend(
                 "${request.baseName}.$primaryExtension"
             }
 
+        val resolvedLevel = levelSpec?.let { spec ->
+            (request.compressionLevel ?: spec.defaultLevel).coerceIn(spec.min, spec.max)
+        }
+
         val tempFile = File.createTempFile("compress_", ".$primaryExtension", workCacheDir)
         try {
             val totalBytes = source.size.coerceAtLeast(1L)
             var completedBytes = 0L
 
             FileOutputStream(tempFile).use { fos ->
-                encoder(BufferedOutputStream(fos, 64 * 1024)).use { out ->
+                encoder(BufferedOutputStream(fos, 64 * 1024), resolvedLevel).use { out ->
                     vfsManager.openInputStream(source.uri).use { input ->
                         ArchiveUtils.copyStreamCancellable(input, out) { delta ->
                             completedBytes += delta
@@ -197,14 +207,29 @@ class SingleStreamArchiveBackend(
     }
 
     companion object {
+        private fun createSafeLzma2Options(level: Int): LZMA2Options {
+            val clamped = level.coerceIn(1, 9)
+            if (clamped <= 7) return LZMA2Options(clamped)
+            return LZMA2Options(7).apply {
+                niceLen = if (clamped == 8) 128 else LZMA2Options.NICE_LEN_MAX
+                depthLimit = if (clamped == 8) 128 else 0
+            }
+        }
+
         fun gzip(cacheDir: File) = SingleStreamArchiveBackend(
             id = "gz",
             displayName = "Gzip (.gz)",
             primaryExtension = "gz",
             cacheDir = cacheDir,
             algorithm = CompressionAlgorithm.GZIP,
+            levelSpec = CompressionLevelSpec(min = 1, max = 9, defaultLevel = 7),
             wrapInput = { GzipCompressorInputStream(it) },
-            wrapOutput = { GzipCompressorOutputStream(it) },
+            wrapOutput = { out, level ->
+                GzipCompressorOutputStream(
+                    out,
+                    GzipParameters().apply { compressionLevel = level ?: 7 }
+                )
+            },
             magicMatcher = { h, len -> ArchiveUtils.hasPrefix(h, len, 0x1F, 0x8B) }
         )
 
@@ -215,8 +240,9 @@ class SingleStreamArchiveBackend(
             supportedExtensions = setOf("zst", "zstd"),
             cacheDir = cacheDir,
             algorithm = CompressionAlgorithm.ZSTD,
+            levelSpec = CompressionLevelSpec(min = 1, max = 19, defaultLevel = 15),
             wrapInput = { ZstdInputStream(it) },
-            wrapOutput = { ZstdOutputStream(it) },
+            wrapOutput = { out, level -> ZstdOutputStream(out, level ?: 15) },
             probeUncompressedSize = { file ->
                 val header = ByteArray(18)
                 val read = FileInputStream(file).use { it.read(header) }
@@ -236,8 +262,9 @@ class SingleStreamArchiveBackend(
             primaryExtension = "xz",
             cacheDir = cacheDir,
             algorithm = CompressionAlgorithm.XZ,
+            levelSpec = CompressionLevelSpec(min = 1, max = 9, defaultLevel = 7),
             wrapInput = { XZCompressorInputStream(it) },
-            wrapOutput = { XZCompressorOutputStream(it) },
+            wrapOutput = { out, level -> XZOutputStream(out, createSafeLzma2Options(level ?: 7)) },
             magicMatcher = { h, len -> ArchiveUtils.hasPrefix(h, len, 0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00) }
         )
 
@@ -247,8 +274,9 @@ class SingleStreamArchiveBackend(
             primaryExtension = "bz2",
             cacheDir = cacheDir,
             algorithm = CompressionAlgorithm.BZIP2,
+            levelSpec = CompressionLevelSpec(min = 1, max = 9, defaultLevel = 7),
             wrapInput = { BZip2CompressorInputStream(it, true) },
-            wrapOutput = { BZip2CompressorOutputStream(it) },
+            wrapOutput = { out, level -> BZip2CompressorOutputStream(out, level ?: 7) },
             magicMatcher = { h, len -> ArchiveUtils.hasPrefix(h, len, 0x42, 0x5A, 0x68) }
         )
 
@@ -258,8 +286,9 @@ class SingleStreamArchiveBackend(
             primaryExtension = "lz4",
             cacheDir = cacheDir,
             algorithm = CompressionAlgorithm.LZ4,
+            levelSpec = null,
             wrapInput = { FramedLZ4CompressorInputStream(it, true) },
-            wrapOutput = { FramedLZ4CompressorOutputStream(it) },
+            wrapOutput = { out, _ -> FramedLZ4CompressorOutputStream(out) },
             magicMatcher = { h, len -> ArchiveUtils.hasPrefix(h, len, 0x04, 0x22, 0x4D, 0x18) }
         )
 
