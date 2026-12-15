@@ -23,6 +23,7 @@ data class ConflictPrompt(
     val destination: VfsNode,
     val suggestedAutoRename: String,
     val contentDiffersNote: Boolean = false,
+    val allowSkipIfIdentical: Boolean = true,
     internal val deferred: CompletableDeferred<ConflictDecision>
 ) {
     val isDirConflict: Boolean
@@ -48,11 +49,13 @@ class ConflictSession {
         source: VfsNode,
         destination: VfsNode,
         suggestedAutoRename: String,
+        allowSkipIfIdentical: Boolean = true,
         isIdentical: suspend () -> Boolean
     ): ResolvedConflict {
         val isTypeMismatch = source.isRealDirectory != destination.isRealDirectory
         var pendingPolicy = batchPolicy?.takeUnless { action ->
-            isTypeMismatch && !action.isAllowedOnTypeMismatch()
+            (isTypeMismatch && !action.isAllowedOnTypeMismatch()) ||
+                    (!allowSkipIfIdentical && action == ConflictAction.SKIP_IF_IDENTICAL)
         }
         var contentDiffersNote = false
 
@@ -64,11 +67,14 @@ class ConflictSession {
                     source = source,
                     destination = destination,
                     suggestedAutoRename = suggestedAutoRename,
-                    contentDiffersNote = contentDiffersNote
+                    contentDiffersNote = contentDiffersNote,
+                    allowSkipIfIdentical = allowSkipIfIdentical
                 )
             }
 
-            if (isTypeMismatch && !decision.action.isAllowedOnTypeMismatch()) {
+            if ((isTypeMismatch && !decision.action.isAllowedOnTypeMismatch()) ||
+                (!allowSkipIfIdentical && decision.action == ConflictAction.SKIP_IF_IDENTICAL)
+            ) {
                 pendingPolicy = null
                 continue
             }

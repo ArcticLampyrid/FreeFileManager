@@ -194,12 +194,14 @@ fun FileConflictDialog(
                         ) {
                             Text(stringResource(R.string.conflict_keep_newer))
                         }
-                        OutlinedButton(
-                            onClick = {
-                                onDecision(ConflictDecision(ConflictAction.SKIP_IF_IDENTICAL, applyToAll))
+                        if (prompt.allowSkipIfIdentical) {
+                            OutlinedButton(
+                                onClick = {
+                                    onDecision(ConflictDecision(ConflictAction.SKIP_IF_IDENTICAL, applyToAll))
+                                }
+                            ) {
+                                Text(stringResource(R.string.conflict_skip_identical))
                             }
-                        ) {
-                            Text(stringResource(R.string.conflict_skip_identical))
                         }
                     }
                 }

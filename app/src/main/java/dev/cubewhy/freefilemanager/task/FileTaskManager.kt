@@ -120,7 +120,8 @@ object FileTaskManager {
         source: VfsNode,
         destination: VfsNode,
         suggestedAutoRename: String,
-        contentDiffersNote: Boolean = false
+        contentDiffersNote: Boolean = false,
+        allowSkipIfIdentical: Boolean = true
     ): ConflictDecision {
         val deferred = CompletableDeferred<ConflictDecision>()
         _pendingConflict.value = ConflictPrompt(
@@ -128,6 +129,7 @@ object FileTaskManager {
             destination = destination,
             suggestedAutoRename = suggestedAutoRename,
             contentDiffersNote = contentDiffersNote,
+            allowSkipIfIdentical = allowSkipIfIdentical,
             deferred = deferred
         )
         return try {
