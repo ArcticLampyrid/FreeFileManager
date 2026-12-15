@@ -332,7 +332,7 @@ internal object ArchiveUtils {
         input: InputStream,
         output: OutputStream,
         onBytes: (Long) -> Unit = {}
-    ) {
+    ) = withContext(Dispatchers.IO) {
         val buffer = ByteArray(64 * 1024)
         while (true) {
             currentCoroutineContext().ensureActive()
