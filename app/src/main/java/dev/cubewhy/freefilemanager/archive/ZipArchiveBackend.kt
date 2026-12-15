@@ -19,6 +19,7 @@ import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
 import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream
 import org.apache.commons.compress.archivers.zip.ZipSplitReadOnlySeekableByteChannel
 import org.apache.commons.compress.parallel.FileBasedScatterGatherBackingStore
+import org.apache.commons.compress.parallel.ScatterGatherBackingStore
 import org.apache.commons.compress.parallel.ScatterGatherBackingStoreSupplier
 import org.apache.commons.compress.utils.MultiReadOnlySeekableByteChannel
 import java.io.ByteArrayInputStream
@@ -35,13 +36,16 @@ import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipException
+import kotlin.coroutines.ContinuationInterceptor
 import org.apache.commons.compress.archivers.zip.ZipFile as CommonsZipFile
 
 class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
@@ -551,10 +555,12 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
         workerCount: Int,
         vfsManager: VfsManager,
         onProgress: (OperationProgress) -> Unit
-    ) {
-        val parentJob = currentCoroutineContext()[Job]
+    ) = withContext(Dispatchers.IO) {
+        val parentJob = coroutineContext[Job]
+        val openContext = coroutineContext.minusKey(Job).minusKey(ContinuationInterceptor) + Dispatchers.IO
         val cancelled = AtomicBoolean(false)
         val activeStreams = ConcurrentHashMap.newKeySet<InputStream>()
+        val backingStores = ConcurrentHashMap.newKeySet<ScatterGatherBackingStore>()
         val scatterFiles = ConcurrentHashMap.newKeySet<File>()
 
         val processedBytes = AtomicLong(0L)
@@ -583,10 +589,23 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
         }
 
         val backingStoreSupplier = ScatterGatherBackingStoreSupplier {
+            if (cancelled.get() || Thread.currentThread().isInterrupted) {
+                throw IOException("Compression cancelled")
+            }
             val scatterFile = File.createTempFile("scatter_", ".tmp", workDir)
             scatterFiles.add(scatterFile)
-            FileBasedScatterGatherBackingStore(scatterFile)
+            val store = FileBasedScatterGatherBackingStore(scatterFile)
+            backingStores.add(store)
+            if (cancelled.get()) {
+                backingStores.remove(store)
+                scatterFiles.remove(scatterFile)
+                runCatching { store.close() }
+                runCatching { scatterFile.delete() }
+                throw IOException("Compression cancelled")
+            }
+            store
         }
+
         val zipMethod = if (algorithm == CompressionAlgorithm.STORE) {
             ZipArchiveEntry.STORED
         } else {
@@ -625,7 +644,7 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
 
         try {
             for ((node, relPath) in items) {
-                currentCoroutineContext().ensureActive()
+                coroutineContext.ensureActive()
                 val entryPath = if (node.isDirectory) "${relPath.trimEnd('/')}/" else relPath
                 val mtime = node.lastModified.takeIf { it > 0L } ?: System.currentTimeMillis()
 
@@ -652,7 +671,17 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
                         if (cancelled.get() || Thread.currentThread().isInterrupted) {
                             throw IOException("Compression cancelled")
                         }
-                        val rawStream = runBlocking { vfsManager.openInputStream(node.uri) }
+                        val openJob = Job(parentJob)
+                        val rawStream = try {
+                            runBlocking(openContext + openJob) {
+                                vfsManager.openInputStream(node.uri)
+                            }
+                        } catch (ce: CancellationException) {
+                            throw IOException("Compression cancelled", ce)
+                        } finally {
+                            openJob.complete()
+                        }
+
                         if (cancelled.get()) {
                             runCatching { rawStream.close() }
                             throw IOException("Compression cancelled")
@@ -696,7 +725,7 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
                 }
             }
 
-            currentCoroutineContext().ensureActive()
+            coroutineContext.ensureActive()
 
             val lastItemName = items.lastOrNull()?.first?.name.orEmpty()
             val writtenMergeBytes = AtomicLong(0L)
@@ -760,7 +789,7 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
                 creator.writeTo(zipOut)
             }
 
-            currentCoroutineContext().ensureActive()
+            coroutineContext.ensureActive()
 
             onProgress(
                 OperationProgress(
@@ -772,18 +801,26 @@ class ZipArchiveBackend(private val cacheDir: File) : ArchiveBackend {
                 )
             )
         } catch (e: ExecutionException) {
-            currentCoroutineContext().ensureActive()
+            coroutineContext.ensureActive()
             val cause = e.cause
             if (cause is IOException) throw cause
             throw IOException(cause?.message ?: "Parallel ZIP compression failed", cause ?: e)
-        } catch (t: Throwable) {
-            currentCoroutineContext().ensureActive()
-            throw t
         } finally {
             cancellationHandle?.dispose()
             executor.shutdownNow()
             activeStreams.forEach { stream ->
                 runCatching { stream.close() }
+            }
+            runCatching {
+                executor.awaitTermination(2, TimeUnit.SECONDS)
+            }
+            backingStores.forEach { store ->
+                runCatching { store.close() }
+            }
+            scatterFiles.forEach { file ->
+                runCatching {
+                    if (file.exists()) file.delete()
+                }
             }
         }
     }
