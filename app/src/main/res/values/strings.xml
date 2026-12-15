@@ -554,4 +554,9 @@
     <string name="ssh_host_key_action_trust">Trust &amp; Connect</string>
     <string name="ssh_host_key_action_overwrite">Overwrite &amp; Connect</string>
     <string name="conflict_type_mismatch">A file and a folder cannot overwrite each other. Rename or skip to continue.</string>
+    <string name="action_new_folder">New folder</string>
+    <string name="editor_save_as_overwrite_title">Overwrite File?</string>
+    <string name="editor_save_as_overwrite_message">\"%1$s\" already exists. Do you want to overwrite it?</string>
+    <string name="editor_save_as_overwrite_confirm">Overwrite</string>
+    <string name="editor_save_as_target_is_dir">A folder with this name already exists</string>
 </resources>

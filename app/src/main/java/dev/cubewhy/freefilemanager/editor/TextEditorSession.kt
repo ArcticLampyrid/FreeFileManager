@@ -522,7 +522,7 @@ class TextEditorSession(
     fun saveActiveAs(targetDir: VfsUri, fileName: String, savedMessage: String) {
         val active = _state.value.activeBuffer ?: return
         val trimmed = fileName.trim()
-        if (trimmed.isEmpty()) return
+        if (!isValidSaveAsFileName(trimmed)) return
         dismissDialog()
         val targetUri = vfsManager.resolve(targetDir, trimmed)
         scope.launch {

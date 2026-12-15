@@ -760,3 +760,105 @@ fun CreateEntryDialog(
         dismissButton = null
     )
 }
+
+@Composable
+fun CreateFolderDialog(
+    existingEntries: List<VfsNode>,
+    onValidatePath: suspend (String) -> CreatePathCheck,
+    onDismiss: () -> Unit,
+    onCreate: (name: String) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var asyncCheck by remember { mutableStateOf<CreatePathCheck?>(null) }
+
+    val trimmed = name.trim()
+
+    val localCheck = remember(trimmed, existingEntries) {
+        if (trimmed.isEmpty()) {
+            CreatePathCheck.Empty
+        } else if (trimmed.startsWith("/") || trimmed.contains('\\') || trimmed.contains('\u0000')) {
+            CreatePathCheck.InvalidPath
+        } else {
+            val withoutTrailing = trimmed.trimEnd('/')
+            val segments =
+                if (withoutTrailing.isEmpty()) emptyList() else withoutTrailing.split('/')
+            if (segments.isEmpty() || segments.any { it.isEmpty() || it == "." || it == ".." }) {
+                CreatePathCheck.InvalidPath
+            } else {
+                val firstExisting = existingEntries.firstOrNull {
+                    !it.isParentEntry && it.name == segments.first()
+                }
+                when {
+                    segments.size == 1 && firstExisting != null -> {
+                        if (firstExisting.isDirectory) CreatePathCheck.TargetDirectoryExists
+                        else CreatePathCheck.TargetFileExists
+                    }
+
+                    segments.size > 1 && firstExisting != null && !firstExisting.isDirectory -> {
+                        CreatePathCheck.IntermediateIsFile(segments.first())
+                    }
+
+                    else -> null
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(trimmed, localCheck) {
+        if (localCheck != null) {
+            asyncCheck = localCheck
+            return@LaunchedEffect
+        }
+        asyncCheck = null
+        kotlinx.coroutines.delay(120L.milliseconds)
+        asyncCheck = onValidatePath(trimmed)
+    }
+
+    val effectiveCheck = localCheck ?: asyncCheck ?: CreatePathCheck.Available
+    val canCreate = effectiveCheck == CreatePathCheck.Available
+
+    val isError = effectiveCheck is CreatePathCheck.InvalidPath ||
+            effectiveCheck is CreatePathCheck.TargetFileExists ||
+            effectiveCheck is CreatePathCheck.TargetDirectoryExists ||
+            effectiveCheck is CreatePathCheck.IntermediateIsFile
+
+    val supportingMessage = when (effectiveCheck) {
+        CreatePathCheck.Empty, CreatePathCheck.Available -> null
+        CreatePathCheck.InvalidPath -> stringResource(R.string.create_error_invalid_path)
+        CreatePathCheck.TargetFileExists -> stringResource(R.string.create_error_file_exists)
+        CreatePathCheck.TargetDirectoryExists -> stringResource(R.string.editor_save_as_target_is_dir)
+        is CreatePathCheck.IntermediateIsFile -> stringResource(
+            R.string.create_error_intermediate_is_file,
+            effectiveCheck.segment
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.action_new_folder)) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text(stringResource(R.string.dialog_name_label)) },
+                singleLine = true,
+                isError = isError,
+                supportingText = supportingMessage?.let { msg -> { Text(msg) } },
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onCreate(trimmed) },
+                enabled = canCreate
+            ) {
+                Text(stringResource(R.string.action_create))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
+}

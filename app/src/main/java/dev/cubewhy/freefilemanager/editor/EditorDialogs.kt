@@ -1,84 +1,61 @@
 package dev.cubewhy.freefilemanager.editor
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
-import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.cubewhy.freefilemanager.R
+import dev.cubewhy.freefilemanager.ui.components.CreateFolderDialog
 import dev.cubewhy.freefilemanager.ui.components.DirectoryPickerRoot
 import dev.cubewhy.freefilemanager.ui.components.VfsFileBrowser
 import dev.cubewhy.freefilemanager.ui.components.rememberVfsBrowserController
 import dev.cubewhy.freefilemanager.ui.state.SortMode
-import dev.cubewhy.freefilemanager.util.ByteSizeFormatter
+import dev.cubewhy.freefilemanager.vfs.CreatePathCheck
 import dev.cubewhy.freefilemanager.vfs.VfsManager
-import dev.cubewhy.freefilemanager.vfs.VfsNode
 import dev.cubewhy.freefilemanager.vfs.VfsUri
 import dev.cubewhy.freefilemanager.viewer.FileOpenerRegistry
 import dev.cubewhy.freefilemanager.viewer.ThumbnailLoader
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 @Composable
 fun EditorFileInfoDialog(
@@ -515,6 +492,14 @@ fun UnsavedChangesDialog(
     )
 }
 
+internal fun isValidSaveAsFileName(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return false
+    if (trimmed == "." || trimmed == "..") return false
+    if (trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains('\u0000')) return false
+    return true
+}
+
 @Composable
 fun SaveAsScreen(
     initialDir: VfsUri,
@@ -534,9 +519,57 @@ fun SaveAsScreen(
         vfsManager = vfsManager,
         initialSortMode = initialSortMode
     )
+    val scope = rememberCoroutineScope()
+
     var fileName by remember(initialFileName) { mutableStateOf(initialFileName) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var pendingOverwriteName by remember { mutableStateOf<String?>(null) }
+    var inlineError by remember { mutableStateOf<String?>(null) }
+    var isCheckingTarget by remember { mutableStateOf(false) }
+
     val currentDir = controller.pane.uri
-    val canSave = fileName.isNotBlank() && vfsManager.isWritable(currentDir)
+    val isDirWritable = vfsManager.isWritable(currentDir)
+    val trimmedName = fileName.trim()
+    val hasInvalidName = trimmedName.isNotEmpty() && !isValidSaveAsFileName(trimmedName)
+    val canSave = isDirWritable && isValidSaveAsFileName(trimmedName) && !isCheckingTarget
+
+    val invalidNameMsg = stringResource(R.string.rename_invalid_name)
+    val targetIsDirMsg = stringResource(R.string.editor_save_as_target_is_dir)
+
+    LaunchedEffect(currentDir, fileName) {
+        inlineError = null
+    }
+
+    fun requestSave() {
+        if (!canSave) return
+        val targetUri = vfsManager.resolve(currentDir, trimmedName)
+        scope.launch {
+            isCheckingTarget = true
+            try {
+                val existing = runCatching { vfsManager.stat(targetUri) }.getOrNull()
+                when {
+                    existing == null -> {
+                        val exists = runCatching { vfsManager.exists(targetUri) }.getOrDefault(false)
+                        if (exists) {
+                            pendingOverwriteName = trimmedName
+                        } else {
+                            onConfirm(currentDir, trimmedName)
+                        }
+                    }
+
+                    existing.isDirectory -> {
+                        inlineError = targetIsDirMsg
+                    }
+
+                    else -> {
+                        pendingOverwriteName = trimmedName
+                    }
+                }
+            } finally {
+                isCheckingTarget = false
+            }
+        }
+    }
 
     VfsFileBrowser(
         controller = controller,
@@ -557,7 +590,24 @@ fun SaveAsScreen(
                 }
             }
         },
+        topBarActions = {
+            IconButton(
+                onClick = { showCreateFolderDialog = true },
+                enabled = isDirWritable
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CreateNewFolder,
+                    contentDescription = stringResource(R.string.action_new_folder)
+                )
+            }
+        },
         bottomBar = {
+            val errorText = when {
+                hasInvalidName -> invalidNameMsg
+                inlineError != null -> inlineError
+                else -> null
+            }
+
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 tonalElevation = 3.dp
@@ -575,15 +625,15 @@ fun SaveAsScreen(
                         onValueChange = { fileName = it },
                         label = { Text(stringResource(R.string.dialog_name_label)) },
                         singleLine = true,
+                        isError = errorText != null,
+                        supportingText = errorText?.let { msg -> { Text(msg) } },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(
-                            onDone = { if (canSave) onConfirm(currentDir, fileName) }
-                        ),
+                        keyboardActions = KeyboardActions(onDone = { requestSave() }),
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
-                        onClick = { onConfirm(currentDir, fileName) },
+                        onClick = { requestSave() },
                         enabled = canSave
                     ) {
                         Text(stringResource(R.string.editor_action_save))
@@ -592,4 +642,58 @@ fun SaveAsScreen(
             }
         }
     )
+
+    if (showCreateFolderDialog) {
+        CreateFolderDialog(
+            existingEntries = controller.pane.entries,
+            onValidatePath = { input ->
+                runCatching { vfsManager.validateCreatePath(currentDir, input) }
+                    .getOrDefault(CreatePathCheck.Available)
+            },
+            onDismiss = { showCreateFolderDialog = false },
+            onCreate = { folderName ->
+                showCreateFolderDialog = false
+                scope.launch {
+                    runCatching {
+                        vfsManager.createNestedEntry(currentDir, folderName, isDirectory = true)
+                    }.onSuccess { result ->
+                        controller.refresh(
+                            showSpinner = false,
+                            highlightUris = setOf(result.topLevelUri)
+                        )
+                    }.onFailure { err ->
+                        inlineError = err.message ?: "Error"
+                    }
+                }
+            }
+        )
+    }
+
+    pendingOverwriteName?.let { targetName ->
+        AlertDialog(
+            onDismissRequest = { pendingOverwriteName = null },
+            title = { Text(stringResource(R.string.editor_save_as_overwrite_title)) },
+            text = {
+                Text(stringResource(R.string.editor_save_as_overwrite_message, targetName))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingOverwriteName = null
+                        onConfirm(currentDir, targetName)
+                    }
+                ) {
+                    Text(
+                        text = stringResource(R.string.editor_save_as_overwrite_confirm),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingOverwriteName = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
 }
