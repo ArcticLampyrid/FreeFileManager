@@ -1,11 +1,9 @@
 package dev.cubewhy.freefilemanager.server
 
-import android.util.Log.i
 import dev.cubewhy.freefilemanager.vfs.VfsManager
 import dev.cubewhy.freefilemanager.vfs.VfsNode
 import dev.cubewhy.freefilemanager.vfs.VfsUri
 import java.io.File
-import java.net.URI
 import java.security.MessageDigest
 import java.util.Locale
 
