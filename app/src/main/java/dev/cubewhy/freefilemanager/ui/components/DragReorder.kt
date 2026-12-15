@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import dev.cubewhy.freefilemanager.util.performTickHapticFeedback
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -100,7 +101,7 @@ class LazyListReorderState(
         onSwapCallback = onSwap
         onDragEndCallback = onDragEnd
 
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        haptic.performTickHapticFeedback()
         return true
     }
 
@@ -307,7 +308,7 @@ class LazyListReorderState(
         if (involvesFirstVisible) {
             listState.requestScrollToItem(firstIdx, firstOffset)
         }
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        haptic.performTickHapticFeedback()
     }
 }
 

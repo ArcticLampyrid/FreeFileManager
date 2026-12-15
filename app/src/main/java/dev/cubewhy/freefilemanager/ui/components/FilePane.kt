@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cubewhy.freefilemanager.R
 import dev.cubewhy.freefilemanager.ui.state.PaneState
+import dev.cubewhy.freefilemanager.util.performTickHapticFeedback
 import dev.cubewhy.freefilemanager.vfs.VfsNode
 import dev.cubewhy.freefilemanager.vfs.VfsUri
 import dev.cubewhy.freefilemanager.viewer.FileOpenerRegistry
@@ -549,7 +550,7 @@ private fun FileRowItem(
                                 val nowCrossed = currentOffset <= -triggerThresholdPx
                                 if (nowCrossed && !thresholdCrossed) {
                                     thresholdCrossed = true
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptic.performTickHapticFeedback()
                                 } else if (!nowCrossed) {
                                     thresholdCrossed = false
                                 }

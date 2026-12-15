@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.cubewhy.freefilemanager.util.performTickHapticFeedback
 import kotlin.math.abs
 
 private class DragSelectSession<K> {
@@ -122,7 +123,7 @@ fun <T, K> Modifier.rememberDragSelectModifier(
         }
         if (currentIdx == session.lastIndex) return
         session.lastIndex = currentIdx
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        haptic.performTickHapticFeedback()
 
         val start = minOf(session.anchorIndex, currentIdx).coerceIn(0, currentItems.lastIndex)
         val end = maxOf(session.anchorIndex, currentIdx).coerceIn(0, currentItems.lastIndex)
