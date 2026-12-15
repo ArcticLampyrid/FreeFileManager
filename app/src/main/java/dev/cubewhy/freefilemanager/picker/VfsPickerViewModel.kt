@@ -35,7 +35,7 @@ import dev.cubewhy.freefilemanager.vfs.VfsNode
 import dev.cubewhy.freefilemanager.vfs.VfsUri
 import dev.cubewhy.freefilemanager.vfs.remote.RemoteVfsProvider
 import dev.cubewhy.freefilemanager.vfs.remote.SshAuthCancelledException
-import dev.cubewhy.freefilemanager.vfs.remote.SshAuthInteractionManager
+import dev.cubewhy.freefilemanager.vfs.remote.protocols.SshAuthInteractionManager
 import dev.cubewhy.freefilemanager.viewer.ArchiveOpener
 import dev.cubewhy.freefilemanager.viewer.AudioPlayerOpener
 import dev.cubewhy.freefilemanager.viewer.FileOpenerRegistry
@@ -146,6 +146,7 @@ class VfsPickerViewModel(application: Application) : AndroidViewModel(applicatio
     fun submitArchivePassword(password: String) = ArchivePasswordManager.submitPassword(password)
     fun cancelArchivePassword() = ArchivePasswordManager.cancelPrompt()
     fun submitSshAuthChallenge(answers: Array<String>) = SshAuthInteractionManager.submitChallenge(answers)
+    fun submitSshHostKeyDecision(trust: Boolean) = SshAuthInteractionManager.submitHostKeyDecision(trust)
     fun cancelSshAuth() = SshAuthInteractionManager.cancelCurrent()
 
     fun loadStorageRoots() {

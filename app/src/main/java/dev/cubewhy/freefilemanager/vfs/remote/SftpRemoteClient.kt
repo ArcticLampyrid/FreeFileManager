@@ -3,6 +3,8 @@ package dev.cubewhy.freefilemanager.vfs.remote
 import android.util.Base64
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.ChannelSftp
+import com.jcraft.jsch.HostKey
+import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.SftpATTRS
@@ -16,6 +18,9 @@ import dev.cubewhy.freefilemanager.util.ChecksumAlgorithm
 import dev.cubewhy.freefilemanager.vfs.DiskUsage
 import dev.cubewhy.freefilemanager.vfs.remote.protocols.SftpAuth
 import dev.cubewhy.freefilemanager.vfs.remote.protocols.SftpOptions
+import dev.cubewhy.freefilemanager.vfs.remote.protocols.SshAuthInteractionManager
+import dev.cubewhy.freefilemanager.vfs.remote.protocols.SshAuthSessionState
+import dev.cubewhy.freefilemanager.vfs.remote.protocols.SshPromptField
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -87,6 +92,18 @@ class SftpRemoteClient(private val displayName: String, private val options: Sft
         val triedSavedPasswordInKbd = AtomicBoolean(false)
         var revealJob: Job? = null
 
+        val knownHostsStore = SshKnownHostsStore.current()
+        if (knownHostsStore != null) {
+            jsch.hostKeyRepository = buildHostKeyRepository(
+                store = knownHostsStore,
+                host = options.host,
+                port = options.port,
+                onExtendTimeout = { runCatching { newSession.timeout = 180_000 } },
+                onRejected = { cancelledByUser.set(true) }
+            )
+            newSession.setConfig("StrictHostKeyChecking", "yes")
+        }
+
         val authToken = SshAuthInteractionManager.begin(
             host = options.host,
             onCancel = {
@@ -100,7 +117,7 @@ class SftpRemoteClient(private val displayName: String, private val options: Sft
             override fun getPassword(): String? = (options.auth as? SftpAuth.Password)?.password
             override fun promptPassword(message: String?): Boolean = false
             override fun promptPassphrase(message: String?): Boolean = false
-            override fun promptYesNo(message: String?): Boolean = true
+            override fun promptYesNo(message: String?): Boolean = false
 
             override fun showMessage(message: String?) {
                 val text = message?.trim().orEmpty()
@@ -176,6 +193,89 @@ class SftpRemoteClient(private val displayName: String, private val options: Sft
         }
         session = newSession
         newSession
+    }
+
+    private fun buildHostKeyRepository(
+        store: SshKnownHostsStore,
+        host: String,
+        port: Int,
+        onExtendTimeout: () -> Unit,
+        onRejected: () -> Unit
+    ): HostKeyRepository = object : HostKeyRepository {
+        private val canonicalHostKeyId = SshKnownHostsStore.formatHostKeyId(host, port)
+
+        override fun check(jschHost: String, key: ByteArray): Int {
+            val keyBase64 = SshKnownHostsStore.encodeKeyBase64(key)
+            val existing = store.findByHostKeyId(canonicalHostKeyId)
+            if (existing.any { it.keyBase64 == keyBase64 }) {
+                return HostKeyRepository.OK
+            }
+
+            val keyType = SshKnownHostsStore.parseKeyType(key)
+            val fingerprint = SshKnownHostsStore.sha256Fingerprint(key)
+            val previous = existing.firstOrNull { it.keyType == keyType } ?: existing.firstOrNull()
+
+            onExtendTimeout()
+            val deferred = SshAuthInteractionManager.requestHostKeyVerification(
+                hostKeyId = canonicalHostKeyId,
+                host = host,
+                port = port,
+                keyType = keyType,
+                fingerprintSha256 = fingerprint,
+                previousKeyType = previous?.keyType,
+                previousFingerprintSha256 = previous?.fingerprintSha256
+            )
+            val trusted = runBlocking { deferred.await() }
+            if (trusted) {
+                store.trustOrReplace(
+                    host = host,
+                    port = port,
+                    keyType = keyType,
+                    keyBlob = key
+                )
+                return HostKeyRepository.OK
+            }
+
+            onRejected()
+            return if (previous != null) {
+                HostKeyRepository.CHANGED
+            } else {
+                HostKeyRepository.NOT_INCLUDED
+            }
+        }
+
+        override fun add(hostkey: HostKey, ui: UserInfo?) = Unit
+
+        override fun remove(host: String, type: String?) {
+            store.remove(host)
+        }
+
+        override fun remove(host: String, type: String?, key: ByteArray?) {
+            store.remove(host)
+        }
+
+        override fun getKnownHostsRepositoryID(): String = "ffm_ssh_known_hosts"
+
+        override fun getHostKey(): Array<HostKey> =
+            toJschHostKeys(store.hosts.value)
+
+        override fun getHostKey(targetHost: String?, type: String?): Array<HostKey> {
+            val matched = store.hosts.value.filter { entry ->
+                val hostMatches = targetHost.isNullOrEmpty() ||
+                        entry.hostKeyId.equals(targetHost, ignoreCase = true) ||
+                        entry.hostKeyId.equals(canonicalHostKeyId, ignoreCase = true)
+                val typeMatches = type.isNullOrEmpty() || entry.keyType == type
+                hostMatches && typeMatches
+            }
+            return toJschHostKeys(matched)
+        }
+
+        private fun toJschHostKeys(entries: List<KnownSshHost>): Array<HostKey> =
+            entries.mapNotNull { entry ->
+                runCatching {
+                    HostKey(entry.hostKeyId, SshKnownHostsStore.decodeKeyBase64(entry.keyBase64))
+                }.getOrNull()
+            }.toTypedArray()
     }
 
     private suspend fun openSftpChannel(): ChannelSftp {

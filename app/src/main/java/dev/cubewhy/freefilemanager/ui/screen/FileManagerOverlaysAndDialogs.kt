@@ -151,6 +151,7 @@ internal fun FileManagerOverlays(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val editorState by viewModel.textEditorSession.state.collectAsState()
+    val knownSshHosts by viewModel.sshKnownHosts.collectAsState()
 
     if (uiState.showSettings) {
         PredictiveBackContainer(onBack = { viewModel.closeSettings() }) {
@@ -170,6 +171,10 @@ internal fun FileManagerOverlays(
                 backButtonBehavior = uiState.backButtonBehavior,
                 storageRoots = directoryPickerRoots,
                 remoteSearchEnabled = uiState.remoteSearchEnabled,
+                knownSshHosts = knownSshHosts,
+                onRemoveKnownSshHost = { viewModel.removeKnownSshHost(it) },
+                onClearKnownSshHosts = { viewModel.clearKnownSshHosts() },
+                onMessage = { viewModel.emitMessage(it) },
                 onSelectMode = { viewModel.selectBackendMode(it) },
                 onSetCustomSuPath = { viewModel.setCustomSuPath(it) },
                 onSetHomeUri = { side, uri -> viewModel.setHomeUri(side, uri) },
@@ -492,6 +497,7 @@ internal fun FileManagerDialogs(
     if (visibleSshAuth != null) {
         SshAuthDialog(
             state = visibleSshAuth,
+            onHostKeyDecision = { viewModel.submitSshHostKeyDecision(it) },
             onSubmitChallenge = { viewModel.submitSshAuthChallenge(it) },
             onCancel = { viewModel.cancelSshAuth() }
         )

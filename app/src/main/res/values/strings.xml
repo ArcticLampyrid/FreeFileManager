@@ -533,4 +533,24 @@
     <string name="settings_search_section">Search</string>
     <string name="settings_remote_search_title">Search remotely over SSH if available</string>
     <string name="settings_remote_search_desc">Run fd, rg, find, or grep on the SFTP server for faster search, falling back to VFS traversal if unavailable.</string>
+    <string name="settings_security_section">Security</string>
+    <string name="ssh_known_hosts_title">Trusted SSH Hosts</string>
+    <string name="ssh_known_hosts_count">%1$d trusted host(s)</string>
+    <string name="ssh_known_hosts_empty">No trusted SSH hosts</string>
+    <string name="ssh_known_hosts_empty_desc">Host fingerprints you trust when connecting via SFTP will appear here.</string>
+    <string name="ssh_known_hosts_copied">Fingerprint copied to clipboard</string>
+    <string name="ssh_known_hosts_delete_title">Remove Trusted Host</string>
+    <string name="ssh_known_hosts_delete_message">Remove saved fingerprint for %1$s? You will be prompted to verify it again on the next connection.</string>
+    <string name="ssh_known_hosts_clear_all">Clear all</string>
+    <string name="ssh_known_hosts_clear_title">Clear All Trusted Hosts</string>
+    <string name="ssh_known_hosts_clear_message">Remove all saved SSH host fingerprints? You will need to re-verify every SFTP server on the next connection.</string>
+    <string name="ssh_host_key_verify_title">Verify SSH Host Key</string>
+    <string name="ssh_host_key_verify_message">The authenticity of host \"%1$s\" cannot be established. Verify the fingerprint below before trusting this server.</string>
+    <string name="ssh_host_key_changed_title">SSH Host Key Changed</string>
+    <string name="ssh_host_key_changed_message">Warning: The host key for \"%1$s\" does not match the saved fingerprint. This could indicate a man-in-the-middle attack, or the server\'s key was regenerated.</string>
+    <string name="ssh_host_key_fingerprint_label">SHA-256 Fingerprint</string>
+    <string name="ssh_host_key_previous_label">Saved Fingerprint</string>
+    <string name="ssh_host_key_new_label">New Fingerprint</string>
+    <string name="ssh_host_key_action_trust">Trust &amp; Connect</string>
+    <string name="ssh_host_key_action_overwrite">Overwrite &amp; Connect</string>
 </resources>

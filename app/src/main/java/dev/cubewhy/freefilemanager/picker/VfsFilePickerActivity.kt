@@ -635,6 +635,7 @@ private fun VfsFilePickerScreen(
     sshAuthSession?.takeIf { it.isVisible }?.let { session ->
         SshAuthDialog(
             state = session,
+            onHostKeyDecision = { viewModel.submitSshHostKeyDecision(it) },
             onSubmitChallenge = { viewModel.submitSshAuthChallenge(it) },
             onCancel = { viewModel.cancelSshAuth() }
         )

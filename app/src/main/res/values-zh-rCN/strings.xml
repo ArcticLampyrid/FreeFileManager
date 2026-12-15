@@ -533,4 +533,24 @@
     <string name="settings_search_section">搜索</string>
     <string name="settings_remote_search_title">可用时通过 SSH 在远端搜索</string>
     <string name="settings_remote_search_desc">在 SFTP 连接中优先调用远端 fd、rg、find 或 grep 加速搜索，不可用时自动回退到 VFS 遍历。</string>
+    <string name="settings_security_section">安全</string>
+    <string name="ssh_known_hosts_title">信任的 SSH 主机</string>
+    <string name="ssh_known_hosts_count">已信任 %1$d 台主机</string>
+    <string name="ssh_known_hosts_empty">暂无信任的 SSH 主机</string>
+    <string name="ssh_known_hosts_empty_desc">连接 SFTP 时信任的主机指纹会保存在这里（类似 known_hosts）。</string>
+    <string name="ssh_known_hosts_copied">已复制指纹到剪贴板</string>
+    <string name="ssh_known_hosts_delete_title">移除信任主机</string>
+    <string name="ssh_known_hosts_delete_message">确定移除 %1$s 的已保存指纹吗？下次连接时需要重新校验。</string>
+    <string name="ssh_known_hosts_clear_all">全部清空</string>
+    <string name="ssh_known_hosts_clear_title">清空全部信任主机</string>
+    <string name="ssh_known_hosts_clear_message">确定移除所有已保存的 SSH 主机指纹吗？下次连接所有 SFTP 服务器时都需要重新校验。</string>
+    <string name="ssh_host_key_verify_title">验证 SSH 主机指纹</string>
+    <string name="ssh_host_key_verify_message">无法确认主机“%1$s”的真实性。请核对以下指纹后再决定是否信任并继续连接。</string>
+    <string name="ssh_host_key_changed_title">SSH 主机指纹已变更</string>
+    <string name="ssh_host_key_changed_message">警告：主机“%1$s”的指纹与已保存记录不一致。这可能是中间人攻击，也可能是服务器重新生成了主机密钥。</string>
+    <string name="ssh_host_key_fingerprint_label">SHA-256 指纹</string>
+    <string name="ssh_host_key_previous_label">已保存的指纹</string>
+    <string name="ssh_host_key_new_label">新的指纹</string>
+    <string name="ssh_host_key_action_trust">信任并连接</string>
+    <string name="ssh_host_key_action_overwrite">覆盖并连接</string>
 </resources>

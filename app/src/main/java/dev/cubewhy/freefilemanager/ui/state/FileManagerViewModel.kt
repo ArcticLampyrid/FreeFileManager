@@ -13,18 +13,15 @@ import dev.cubewhy.freefilemanager.R
 import dev.cubewhy.freefilemanager.archive.ArchiveBackend
 import dev.cubewhy.freefilemanager.archive.ArchivePasswordCancelledException
 import dev.cubewhy.freefilemanager.archive.ArchivePasswordManager
-import dev.cubewhy.freefilemanager.archive.ArchiveRegistry
 import dev.cubewhy.freefilemanager.archive.CompressionAlgorithm
 import dev.cubewhy.freefilemanager.archive.CompressionRequest
 import dev.cubewhy.freefilemanager.archive.ExternalArchiveResolver
 import dev.cubewhy.freefilemanager.archive.OperationProgress
-import dev.cubewhy.freefilemanager.backend.BackendManager
 import dev.cubewhy.freefilemanager.backend.BackendMode
 import dev.cubewhy.freefilemanager.editor.EditorSessionStore
 import dev.cubewhy.freefilemanager.editor.TextEditorOpener
 import dev.cubewhy.freefilemanager.editor.TextEditorSession
 import dev.cubewhy.freefilemanager.hex.HexViewerOpener
-import dev.cubewhy.freefilemanager.picker.VfsContentProvider
 import dev.cubewhy.freefilemanager.search.SearchHistoryStore
 import dev.cubewhy.freefilemanager.search.SearchHit
 import dev.cubewhy.freefilemanager.search.SearchProgressState
@@ -52,17 +49,14 @@ import dev.cubewhy.freefilemanager.vfs.DiskUsage
 import dev.cubewhy.freefilemanager.vfs.ExternalStorageMonitor
 import dev.cubewhy.freefilemanager.vfs.LocalVfsProvider
 import dev.cubewhy.freefilemanager.vfs.MountedStorage
-import dev.cubewhy.freefilemanager.vfs.MountedStorageStore
 import dev.cubewhy.freefilemanager.vfs.SafVfsProvider
-import dev.cubewhy.freefilemanager.vfs.VfsManager
 import dev.cubewhy.freefilemanager.vfs.VfsNode
 import dev.cubewhy.freefilemanager.vfs.VfsUri
-import dev.cubewhy.freefilemanager.vfs.remote.RemoteProtocolRegistry
+import dev.cubewhy.freefilemanager.vfs.remote.KnownSshHost
 import dev.cubewhy.freefilemanager.vfs.remote.RemoteStorageConfig
-import dev.cubewhy.freefilemanager.vfs.remote.RemoteStorageStore
 import dev.cubewhy.freefilemanager.vfs.remote.RemoteVfsProvider
 import dev.cubewhy.freefilemanager.vfs.remote.SshAuthCancelledException
-import dev.cubewhy.freefilemanager.vfs.remote.SshAuthInteractionManager
+import dev.cubewhy.freefilemanager.vfs.remote.protocols.SshAuthInteractionManager
 import dev.cubewhy.freefilemanager.viewer.ApkViewerOpener
 import dev.cubewhy.freefilemanager.viewer.ArchiveOpener
 import dev.cubewhy.freefilemanager.viewer.AudioPlayerOpener
@@ -271,6 +265,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     val archiveRegistry = container.archiveRegistry
     val remoteProtocolRegistry = container.remoteProtocolRegistry
     private val remoteStorageStore = container.remoteStorageStore
+    private val sshKnownHostsStore = container.sshKnownHostsStore
+    val sshKnownHosts: StateFlow<List<KnownSshHost>> = sshKnownHostsStore.hosts
     private val remoteVfsProvider = container.remoteVfsProvider
     private val mountedStorageStore = container.mountedStorageStore
     val fileOpenerRegistry = FileOpenerRegistry()
@@ -2904,12 +2900,24 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     val sshAuthSession = SshAuthInteractionManager.session
 
+    fun submitSshHostKeyDecision(trust: Boolean) {
+        SshAuthInteractionManager.submitHostKeyDecision(trust)
+    }
+
     fun submitSshAuthChallenge(answers: Array<String>) {
         SshAuthInteractionManager.submitChallenge(answers)
     }
 
     fun cancelSshAuth() {
         SshAuthInteractionManager.cancelCurrent()
+    }
+
+    fun removeKnownSshHost(hostKeyId: String) {
+        sshKnownHostsStore.remove(hostKeyId)
+    }
+
+    fun clearKnownSshHosts() {
+        sshKnownHostsStore.clear()
     }
 
     override fun onCleared() {

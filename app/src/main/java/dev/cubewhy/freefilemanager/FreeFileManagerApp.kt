@@ -14,12 +14,14 @@ import dev.cubewhy.freefilemanager.vfs.VfsManager
 import dev.cubewhy.freefilemanager.vfs.remote.RemoteProtocolRegistry
 import dev.cubewhy.freefilemanager.vfs.remote.RemoteStorageStore
 import dev.cubewhy.freefilemanager.vfs.remote.RemoteVfsProvider
+import dev.cubewhy.freefilemanager.vfs.remote.SshKnownHostsStore
 
 class AppContainer(appContext: Context) {
     val backendManager = BackendManager(appContext)
     val archiveRegistry = ArchiveRegistry.createDefault(appContext.cacheDir)
     val remoteProtocolRegistry = RemoteProtocolRegistry.createDefault()
     val remoteStorageStore = RemoteStorageStore(appContext, remoteProtocolRegistry)
+    val sshKnownHostsStore = SshKnownHostsStore(appContext)
     val remoteVfsProvider = RemoteVfsProvider(
         store = remoteStorageStore,
         registry = remoteProtocolRegistry,
@@ -42,6 +44,7 @@ class AppContainer(appContext: Context) {
     }
 
     init {
+        SshKnownHostsStore.attach(sshKnownHostsStore)
         FileServerManager.attachVfs(vfsManager)
     }
 }

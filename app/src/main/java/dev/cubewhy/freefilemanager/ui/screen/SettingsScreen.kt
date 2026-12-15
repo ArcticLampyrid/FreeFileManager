@@ -15,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Terminal
@@ -55,6 +56,7 @@ import dev.cubewhy.freefilemanager.ui.state.BackButtonBehavior
 import dev.cubewhy.freefilemanager.ui.state.PaneSide
 import dev.cubewhy.freefilemanager.vfs.VfsManager
 import dev.cubewhy.freefilemanager.vfs.VfsUri
+import dev.cubewhy.freefilemanager.vfs.remote.KnownSshHost
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,6 +76,10 @@ fun SettingsScreen(
     backButtonBehavior: BackButtonBehavior,
     storageRoots: List<DirectoryPickerRoot> = emptyList(),
     remoteSearchEnabled: Boolean,
+    knownSshHosts: List<KnownSshHost>,
+    onRemoveKnownSshHost: (String) -> Unit,
+    onClearKnownSshHosts: () -> Unit,
+    onMessage: (String) -> Unit,
     onSelectMode: (BackendMode) -> Unit,
     onSetCustomSuPath: (String) -> Unit,
     onSetHomeUri: (PaneSide, VfsUri) -> Unit,
@@ -91,6 +97,7 @@ fun SettingsScreen(
     var pickingHomeForPane by remember { mutableStateOf<PaneSide?>(null) }
     var showSuPathDialog by remember { mutableStateOf(false) }
     var backBehaviorExpanded by remember { mutableStateOf(false) }
+    var showKnownSshHosts by remember { mutableStateOf(false) }
 
     val selectedLabel = backendTitle(selectedMode)
     val selectedDesc = backendDescription(selectedMode)
@@ -447,6 +454,51 @@ fun SettingsScreen(
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
             Text(
+                text = stringResource(R.string.settings_security_section),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showKnownSshHosts = true }
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Fingerprint,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.width(16.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.ssh_known_hosts_title),
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = if (knownSshHosts.isEmpty()) {
+                            stringResource(R.string.ssh_known_hosts_empty)
+                        } else {
+                            stringResource(R.string.ssh_known_hosts_count, knownSshHosts.size)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+            Text(
                 text = stringResource(R.string.settings_update_section),
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary
@@ -548,6 +600,18 @@ fun SettingsScreen(
         if (showAbout) {
             PredictiveBackContainer(onBack = { showAbout = false }) {
                 AboutScreen(onBack = { showAbout = false })
+            }
+        }
+
+        if (showKnownSshHosts) {
+            PredictiveBackContainer(onBack = { showKnownSshHosts = false }) {
+                SshKnownHostsScreen(
+                    hosts = knownSshHosts,
+                    onRemoveHost = onRemoveKnownSshHost,
+                    onClearAll = onClearKnownSshHosts,
+                    onMessage = onMessage,
+                    onBack = { showKnownSshHosts = false }
+                )
             }
         }
 
